@@ -29,7 +29,7 @@ describe('consultas optimizadas de liga', () => {
   ])('resuelve el detalle visible con una sola llamada para %s', async (_label, actor) => {
     mocks.findVisibleById.mockResolvedValue(existingLiga);
 
-    await expect(ligaService.getById('liga-1', actor)).resolves.toBe(existingLiga);
+    await expect(ligaService.getById('liga-1', actor)).resolves.toMatchObject(existingLiga);
 
     expect(mocks.findVisibleById).toHaveBeenCalledTimes(1);
     expect(mocks.findVisibleById).toHaveBeenCalledWith('liga-1', actor);

@@ -5,6 +5,7 @@ import { env } from '../config/env';
 import { processWebhookEvents, purgeProcessedWebhookPayloads } from '../modules/billing/webhookWorker';
 import { processPeriodicReconciliations } from '../modules/billing/periodicReconciliationWorker';
 import { processCheckoutAttempts } from '../modules/billing/checkoutAttemptWorker';
+import { processScheduledChangeFollowups } from '../modules/billing/scheduledChangeWorker';
 import { processBillingGraceExpirations } from '../modules/billing/billingGraceExpiryWorker';
 import { processBillingMigrationExpirations } from '../modules/billing/billingMigrationExpiryWorker';
 import { createDueProcessor, type BatchResult } from './dueProcessor';
@@ -30,6 +31,7 @@ export function backgroundJobDefinitions(): JobDefinition[] {
       { name: 'billing-webhook', run: () => processWebhookEvents() },
       { name: 'billing-webhook-retention', run: () => purgeProcessedWebhookPayloads() },
       { name: 'billing-checkout', run: () => processCheckoutAttempts(), maxMaintenanceBatches: 10 },
+      { name: 'billing-change-followup', run: () => processScheduledChangeFollowups(), maxMaintenanceBatches: 10 },
     );
     if (env.BILLING_PERIODIC_RECONCILIATION_ENABLED) {
       jobs.push({

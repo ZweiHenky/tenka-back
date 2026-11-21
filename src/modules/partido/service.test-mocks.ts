@@ -1,4 +1,7 @@
 import { vi } from 'vitest';
+// Sports orchestration fixtures isolate billing; the real gate is covered by
+// leaguePlan.test.ts and league-plan.integration.test.ts.
+vi.mock('../billing/leaguePlan', () => ({ assertLeaguePlanAccess: vi.fn() }));
 
 export const databaseModuleMock = {
   prisma: {

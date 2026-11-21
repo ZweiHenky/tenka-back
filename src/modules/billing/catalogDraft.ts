@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import type { PrismaClient } from '../../generated/prisma/client';
 import { NotFoundError, ValidationError } from '../../utils/errors';
 import { validateCatalogProducts } from './catalog';
+import { assertCatalogEnvironment } from './catalogVersions';
 import type {
   BillingCatalogManifest,
   BillingCatalogProductInput,
@@ -34,6 +35,7 @@ function productFingerprint(products: ReadonlyArray<BillingCatalogProductInput>)
 export function catalogManifestSha256(manifest: BillingCatalogManifest): string {
   return createHash('sha256').update(JSON.stringify({
     version: manifest.version,
+    ...(manifest.pricingCatalogVersion ? { pricingCatalogVersion: manifest.pricingCatalogVersion } : {}),
     entitlementId: manifest.entitlementId,
     territories: [...manifest.territories].sort(),
     products: manifest.products.map(persistedProduct)
@@ -46,7 +48,8 @@ export async function loadCatalogManifestDraft(
   environment: BillingEnvironmentName,
   manifest: BillingCatalogManifest,
 ): Promise<{ id: string; version: string; environment: BillingEnvironmentName; productCount: number }> {
-  validateCatalogProducts(manifest.products);
+  assertCatalogEnvironment(manifest.version, environment);
+  validateCatalogProducts(manifest.products, manifest.version);
 
   return prisma.$transaction(async (tx) => {
     const release = await tx.billingCatalogRelease.upsert({
@@ -61,7 +64,7 @@ export async function loadCatalogManifestDraft(
       include: { products: true },
     });
 
-    validateCatalogProducts(release.products);
+    validateCatalogProducts(release.products, manifest.version);
     if (productFingerprint(release.products) !== productFingerprint(manifest.products)) {
       throw new ValidationError('La release existente no coincide con el manifest versionado');
     }
@@ -87,7 +90,8 @@ export async function approveCatalogManifestRelease(
   environment: BillingEnvironmentName,
   manifest: BillingCatalogManifest,
 ): Promise<{ id: string; approvedAt: Date; status: 'DRAFT' | 'ACTIVE' }> {
-  validateCatalogProducts(manifest.products);
+  assertCatalogEnvironment(manifest.version, environment);
+  validateCatalogProducts(manifest.products, manifest.version);
 
   return prisma.$transaction(async (tx) => {
     const release = await tx.billingCatalogRelease.findUnique({
@@ -98,7 +102,7 @@ export async function approveCatalogManifestRelease(
     if (release.status === 'RETIRED') {
       throw new ValidationError('Solo una release DRAFT puede aprobarse');
     }
-    validateCatalogProducts(release.products);
+    validateCatalogProducts(release.products, manifest.version);
     if (productFingerprint(release.products) !== productFingerprint(manifest.products)) {
       throw new ValidationError('La release existente no coincide con el manifest versionado');
     }

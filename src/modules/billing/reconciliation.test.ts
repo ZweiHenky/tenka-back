@@ -4,16 +4,22 @@ import type { BillingCatalogDto, BillingCatalogProductInput } from './types';
 import type { RevenueCatCustomerSnapshot } from './revenueCatSchemas';
 import { RevenueCatProviderError } from './revenueCatClient';
 import type { NormalizedGoogleCustomer } from './providerNormalizer';
+import { env } from '../../config/env';
+import { reconcileRevenueCatGoogleLedger } from './reconciliation';
 
 const loggerMock = vi.hoisted(() => ({
   info: vi.fn(),
   warn: vi.fn(),
   error: vi.fn(),
 }));
+const adFreeMock = vi.hoisted(() => vi.fn());
 
 vi.mock('../../config/logger', () => ({ logger: loggerMock }));
-
-import { reconcileRevenueCatGoogleLedger } from './reconciliation';
+vi.mock('./adFreeService', () => ({ reconcileAdFree: adFreeMock }));
+vi.mock('../../config/env', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../config/env')>();
+  return { ...actual, env: { ...actual.env, BILLING_AD_FREE_ENABLED: false, BILLING_PAID_ACCESS_SHADOW_ENABLED: false } };
+});
 
 const product: BillingCatalogProductInput = {
   id: 'product-row-1',
@@ -82,9 +88,27 @@ function snapshot(
   };
 }
 
-describe('RevenueCat Google reconciliation', () => {
-  beforeEach(() => vi.clearAllMocks());
+beforeEach(() => {
+  vi.clearAllMocks();
+  env.BILLING_AD_FREE_ENABLED = false;
+});
 
+describe('RevenueCat launch plan reconciliation', () => {
+  it('routes the launch plan through ad-free reconciliation without loading the historical catalog or ledger', async () => {
+    env.BILLING_AD_FREE_ENABLED = true;
+    const getCustomer = vi.fn();
+    const getCatalog = vi.fn();
+    const persistLedger = vi.fn();
+    const result = { subscriptionsObserved: 1, subscriptionsPersisted: 1, transactionsCreated: 0, periodsCreated: 0, issues: [] };
+    adFreeMock.mockResolvedValueOnce(result);
+    await expect(reconcileRevenueCatGoogleLedger('billing_account-1', { getCustomer, getCatalog, persistLedger })).resolves.toEqual(result);
+    expect(adFreeMock).toHaveBeenCalledWith('billing_account-1', getCustomer);
+    expect(getCatalog).not.toHaveBeenCalled();
+    expect(persistLedger).not.toHaveBeenCalled();
+  });
+});
+
+describe('RevenueCat historical Google ledger reconciliation (ad-free disabled)', () => {
   it('reads the active catalog, normalizes provider evidence, and persists a sanitized result', async () => {
     const calls: string[] = [];
     const getCatalog = vi.fn(async () => {

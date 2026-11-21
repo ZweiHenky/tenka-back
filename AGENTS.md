@@ -1,5 +1,11 @@
 # backend
 
+## Política comercial vigente (2026-11-09)
+
+Implementado: Gratis (una liga, hasta tres divisiones, con anuncios) y Plan 1 ($500 MXN/mes, una liga, divisiones ilimitadas, sin anuncios). Plan 2 ($800 MXN, dos ligas) y Plan 3 ($1,000 MXN, tres ligas) siguen reservados, sin catálogo ni permisos de compra. `billing/leaguePlan.ts` resuelve selección persistida y cobertura verificada; los gates administrativos/arbitrales se aplican dentro de la transacción funcional. Al vencer se administran hasta tres divisiones de la liga elegida; el exceso conserva datos y visibilidad en modo lectura. Autoridad: `../docs/MONETIZATION-ADS.md`.
+
+`utils/managementLimits.ts` fija 1 liga, 3 divisiones gratis o divisiones ilimitadas con Plan 1. `BillingManagementSelection` y `BillingAdFreeCoverage.planCode` requieren `20261109200000_league_plans`, incluso con ventas apagadas. No inferir Plan 1 desde el entitlement anterior ni desde CustomerInfo: solo el producto `tenka_plan_1` reconocido concede ese código. Los flags antiguos de enforcement no controlan estos gates; `CAPACITY_BILLING_ENABLED=false` conserva retirado el modelo histórico. Mantener locks de cuenta antes de calendario. Ventas apagadas hasta configurar tiendas; guía: `../docs/AD-FREE-SUBSCRIPTION-SETUP.md`. Los detalles por capacidad más abajo son históricos.
+
 Express + TypeScript + Better Auth + Prisma (PostgreSQL).
 
 ## Commands
@@ -389,10 +395,14 @@ lecturas de equipo y de jugador en `campeonVisibleWhere`, con un test que impide
 `Premio` es otra cosa: la bolsa por posición (`posicion`, `titulo`, `monto`), sin relación a equipos
 ni jugadores. No se mezclan.
 
-**El módulo `premio` no tiene cliente todavía.** Está completo en el servidor —entity, service,
-repository, validator, rutas en `/api/premios` y tests— y **cero** referencias en el frontend. No es
-código muerto por accidente: se dejó a propósito, esperando su pantalla. Si buscas dónde se muestran
-los premios, la respuesta es que aún no se muestran en ningún lado.
+**Premios opcionales de división.** `Premio.tipo` distingue `POSICION` (lugares 1–3) de `GOLEADOR`
+(posición 0). El índice único `(divisionId, tipo, posicion)` y los checks SQL permiten tres lugares
+y un goleador adicional, sin duplicados ni montos negativos. `premios` en create/update de división
+se escribe anidado en la misma transacción; omitirlo conserva y `[]` elimina. Tanto el reemplazo como
+el CRUD de `/api/premios` comparten `lockDivisionPrizes`, después del gate de billing y del lock de
+horarios si aplica. No confundir la bolsa ofrecida con los snapshots del campeón de goleo.
+La app configura los premios en el formulario y consulta `/api/premios/division/:id` en Info pública
+y en la hoja de información administrativa. Las escrituras y el detalle de división incluyen premios.
 
 ## Push Notifications
 
@@ -450,7 +460,7 @@ src/
     notification/        # envío de push OneSignal
     notification-subscription/  # subscribe/unsubscribe por división
     partido/             # partidos individuales
-    premio/              # bolsa de premios por posición — completo, **sin cliente todavía**
+    premio/              # premios opcionales por lugar y goleador
     referee-access/      # acceso árbitro por token (QR) a partido/resultado
     ronda-playoff/       # rondas de playoff
     tabla-posicion/      # tabla de posiciones
@@ -558,7 +568,7 @@ La materializacion efectiva `STORE` esta separada por `BILLING_EFFECTIVE_ACCESS_
 
 `BillingLocalGrace` materializa en sombra fallos de cobro recuperables despues del fin canonico. El incidente, periodo fuente y deadline son durables e inmutables; repetir evidencia no reinicia el plazo. Una recuperacion crea otro `BillingPeriod` y copia asignaciones con `GRACE_RECOVERY`; nunca reabre el anterior. `billing-grace-expiry` es un worker local registrado aun con RevenueCat y materializacion apagados: usa el lock de cuenta, no llama al proveedor y crea como maximo un grant `PAID_EXPIRATION`. El resolver sombra usa reloj PostgreSQL y deja de autorizar al llegar a `endsAt` aunque el worker se retrase.
 
-La expiracion normal y una terminacion inmediata sin gracia tambien crean como maximo un grant `PAID_EXPIRATION` dentro de la reconciliacion y el lock de cuenta. La seleccion es materializada desde la asignacion elegible mas antigua por `assignedAt` e ID; evidencia repetida no crea otro grant. El worker de checkout solo terminaliza `OWNERSHIP_CONFLICT` cuando el SDK reporto conflicto y la reconciliacion canonica devuelve `UNSAFE_OWNERSHIP`; cualquier otro caso permanece pendiente.
+La expiracion normal y una terminacion inmediata sin gracia tambien crean como maximo un grant `PAID_EXPIRATION` dentro de la reconciliacion y el lock de cuenta. La seleccion es materializada desde la asignacion elegible mas antigua por `assignedAt` e ID; evidencia repetida no crea otro grant. Si el periodo vencio sin una division elegible para el grant, la primera division creada despues del vencimiento lo recibe dentro de su transaccion, pero solo sin historia de grants y sin pago, gracia o migracion vigentes; una division anterior al vencimiento nunca se infiere por este camino. El worker de checkout solo terminaliza `OWNERSHIP_CONFLICT` cuando el SDK reporto conflicto y la reconciliacion canonica devuelve `UNSAFE_OWNERSHIP`; cualquier otro caso permanece pendiente.
 
 `BILLING_RESOURCE_ACCESS_SHADOW_ENABLED` depende de esa materializacion y observa mutaciones administrativas sin aplicarlas. El resolver por recurso produce `FULL`, `LIMITED_SETUP`, `READ_ONLY` o `BLOCKED` para divisiones, ligas y recursos compartidos; una duda bloquea la decision sombra, pero el observer captura errores y nunca bloquea la peticion legacy. Cada hook debe declarar una `ManagementCapability`; la matriz central registra `wouldAllow` y el campo requerido hace fallar el build si se omite. `FULL` permite las capacidades, `LIMITED_SETUP` solo el setup inicial, `READ_ONLY` solo `DELETE_RESOURCE`, y `BLOCKED` ninguna. No registra IDs de usuarios, cuentas, ligas, divisiones, periodos o proveedor. Al agregar una mutacion de division o un recurso compartido, conectar el observer despues de la autorizacion existente y dentro de la transaccion cuando ya haya una.
 
@@ -567,6 +577,8 @@ La expiracion normal y una terminacion inmediata sin gracia tambien crean como m
 La matriz PostgreSQL de enforcement cubre `FREE`, `PAID`, `LOCAL_GRACE`, fallback, evidencia contradictoria, recursos compartidos, borrados permitidos, DTOs privados, token arbitral y serializacion renovacion-asignacion. Los campos de management nunca se agregan a lecturas publicas anonimas ni a un usuario autenticado que no sea propietario o administrador. La carrera de renovacion debe observar una espera real en `pg_locks`; un `setTimeout` solo no demuestra el lock.
 
 `BillingMigrationAccess` y `BillingMigrationDivision` conservan el inventario migratorio durable. Los comandos de censo y preparacion solo crean `PREPARED`, sin acceso ni reloj. Produccion se prepara exclusivamente con el wrapper protegido production-only: cohorte explicita de 1 a 10 cuentas, contexto Railway, token y confirmaciones de produccion/snapshot; no existe camino preview. La activacion administrativa exige un `BillingMigrationActivationReview` durable de 24 horas: el primer administrador crea la revision con fingerprints y blockers, un segundo administrador distinto la aprueba, y cada cuenta se activa explicitamente con `reviewId` e `Idempotency-Key`. La activacion vuelve a comprobar readiness y fingerprint bajo locks review -> cuenta; un cambio invalida la revision sin activar. Con billing operacional `ENABLED`, fija `startedAt`, `activatedAt` y el deadline de 30 dias con reloj PostgreSQL y cambia a `SELECTION_REQUIRED`; reintenta `P2034` hasta tres intentos y una repeticion posterior devuelve el estado persistido sin reiniciar fechas ni duplicar auditoria. `SELECTION_REQUIRED`, `SELECTED` y `PURCHASED` bloquean nuevas ligas y divisiones dentro de su transaccion funcional, independientemente de los flags de rollout. El usuario puede elegir una division capturada una sola vez (`SELECTED`); evidencia canonica pagada marca `PURCHASED`. El resolver da overlay `MIGRATION` solo a snapshots capturados y, si hay compra, deja `PAID` como base de los slots asignados. El worker local termina una vez en `APPLIED` y crea como maximo un grant `MIGRATION_SELECTION` o `MIGRATION_FALLBACK` cuando no hay acceso pagado. Las pausas operacionales abiertas suspenden expiracion solo para migraciones cuyo deadline era posterior al inicio de la pausa y, al cerrar, extienden cada deadline por la duracion exacta en milisegundos desde `max(pause.startedAt, migration.activatedAt)` hasta `pause.endedAt`; una pausa posterior nunca revive acceso vencido. La aplicacion append-only conserva `extensionMilliseconds` exacto y `extensionSeconds` redondeado hacia arriba. Los snapshots de preparacion siguen siendo inmutables salvo `divisionId -> NULL`.
+
+Excepcion al bloqueo migratorio de altas: `assertMigrationAllowsResourceCreation` consulta `resolveAccountAccessPolicy` dentro de la transaccion funcional y permite continuar si el acceso efectivo es `PAID`, aun conservando un estado migratorio activo. Las cuotas contratadas y la asignacion atomica de slots siguen siendo obligatorias. `PURCHASED` sin pago vigente, el overlay migratorio y `LOCAL_GRACE` no habilitan altas; evidencia contradictoria sigue bloqueando. No se modifica el estado ni el deadline de la migracion para permitir una alta pagada.
 
 El ensayo manual de una cuenta legacy usa `create-legacy-billing-migration-candidate`, exclusivamente development-only. Requiere un `billingAccountId` canónico explícito cuyo propietario `LIGA` no tenga ligas, grants, periodos STORE ni migración. Bajo el lock de cuenta crea transaccionalmente una liga y dos divisiones sin grant; es idempotente solo para su forma exacta y nunca corrige ni borra datos existentes. No tiene variante preview/producción.
 

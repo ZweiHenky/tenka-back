@@ -13,7 +13,9 @@ import type {
 } from './checkoutValidator';
 import { reconcilePeriodicCandidateNow } from './periodicReconciliationWorker';
 import { acquireBillingAccountLock, ensureBillingAccount } from './service';
+import { assertCommerceCapacity, assertMonthlyCommerce } from './monthlyCommercePolicy';
 import { signalBackgroundJob } from '../../workers/jobSignals';
+import { logger } from '../../config/logger';
 
 interface CheckoutActor { userId: string; requestId: string }
 
@@ -154,8 +156,16 @@ export async function startBillingCheckout(input: {
       if (prior.requestFingerprint !== requestFingerprint) {
         throw new ConflictError('Idempotency-Key ya fue utilizada con otra solicitud');
       }
+      assertMonthlyCommerce(prior.billingIntervalSnapshot);
+      assertCommerceCapacity(prior.targetCapacitySnapshot);
       return dto(prior);
     }
+
+    const unfinishedChange = await tx.billingChangeOperation.findFirst({
+      where: { billingAccountId: account.id, status: { notIn: ['COMPLETED', 'CANCELED', 'ABANDONED'] } },
+      select: { id: true },
+    });
+    if (unfinishedChange) throw new AppError(409, 'Hay un cambio de plan pendiente de resolver; no inicies otra compra', 'BILLING_CHANGE_IN_PROGRESS');
 
     const [{ now, verificationAt }] = await tx.$queryRaw<Array<{ now: Date; verificationAt: Date }>>`
       SELECT NOW() AS now, NOW() + INTERVAL '5 minutes' AS "verificationAt"
@@ -215,6 +225,8 @@ export async function startBillingCheckout(input: {
       },
     });
     if (!selection) throw new NotFoundError('Selección de compra');
+    assertMonthlyCommerce(selection.billingInterval);
+    assertCommerceCapacity(selection.targetCapacity);
     if (selection.status !== 'DRAFT') {
       throw new AppError(409, 'La selección no está disponible para iniciar checkout', 'BILLING_SELECTION_LOCKED');
     }
@@ -332,6 +344,18 @@ export async function reportBillingCheckoutOutcome(input: {
       }
       return dto(attempt);
     }
+    if (attempt.status === 'VERIFIED' && ['SDK_CONFIRMED', 'ALREADY_PURCHASED'].includes(input.outcome.outcome)) {
+      // Webhooks/canonical reconciliation can win the race against the SDK
+      // report. Acknowledge it without mutating immutable terminal history.
+      await tx.billingAuditLog.create({ data: {
+        action: 'BILLING_CHECKOUT_OUTCOME_REPORTED', actorType: 'USER',
+        actorUserId: input.actor.userId, actorUserIdSnapshot: input.actor.userId,
+        targetType: 'BillingCheckoutAttempt', targetId: attempt.id,
+        requestId: input.actor.requestId, idempotencyKey: input.idempotencyKey, requestFingerprint,
+        metadataRedacted: { outcome: input.outcome.outcome, resultingStatus: 'VERIFIED', canonicalAlreadyVerified: true },
+      } });
+      return dto(attempt);
+    }
     if (TERMINAL_STATUSES.includes(attempt.status)) {
       throw new AppError(409, 'El intento de checkout ya terminó', 'BILLING_CHECKOUT_TERMINAL');
     }
@@ -385,11 +409,20 @@ export async function reportBillingCheckoutOutcome(input: {
         targetType: 'BillingCheckoutAttempt', targetId: attempt.id,
         requestId: input.actor.requestId, idempotencyKey: input.idempotencyKey,
         requestFingerprint,
-        metadataRedacted: { outcome: input.outcome.outcome, resultingStatus: status },
+        metadataRedacted: {
+          outcome: input.outcome.outcome, resultingStatus: status,
+          ...(input.outcome.nativeErrorCode ? { nativeErrorCode: input.outcome.nativeErrorCode } : {}),
+          ...(input.outcome.nativeErrorReason ? { nativeErrorReason: input.outcome.nativeErrorReason } : {}),
+        },
       },
     });
     return dto(updated);
   });
+  if (input.outcome.nativeErrorCode || input.outcome.nativeErrorReason) logger.warn({
+    event: 'billing.native_purchase_failed', nativeErrorCode: input.outcome.nativeErrorCode,
+    nativeErrorReason: input.outcome.nativeErrorReason,
+    purpose: result.purpose, outcome: input.outcome.outcome, requestId: input.actor.requestId,
+  }, 'Native purchase reported a redacted SDK error');
   if (env.BILLING_REVENUECAT_ENABLED) signalBackgroundJob('billing-checkout', result.nextVerificationAt ?? new Date());
   return result;
 }

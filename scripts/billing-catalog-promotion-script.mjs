@@ -10,10 +10,10 @@ import {
 
 const [action, target, ...options] = process.argv.slice(2)
 const script = 'prisma/promote-billing-catalog.ts'
-const evidence = 'docs/billing/pricing/2026-09-mx-v1.json'
 
 try {
   const invocation = resolveBillingCatalogPromotion(action, target, options)
+  const evidence = invocation.pricingEvidence
   if (!existsSync(resolve(process.cwd(), script))) throw new Error('Billing catalog promotion script file not found')
   if (!existsSync(resolve(process.cwd(), evidence))) throw new Error('Approved billing catalog pricing evidence file not found')
   if (invocation.dryRun) {

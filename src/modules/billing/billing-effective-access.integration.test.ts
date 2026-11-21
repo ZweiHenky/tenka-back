@@ -19,6 +19,7 @@ import { divisionService } from '../division/service';
 import { ligaService } from '../liga/service';
 import { env } from '../../config/env';
 import { getIntegrationPgConnectionString } from '../../test/integration/database';
+import { repairPostExpirationFreeGrant } from './postExpirationFreeGrantRepair';
 
 const USER_ID = 'it-billing-effective-access-user';
 const DOMAIN_PREFIX = 'it-billing-effective-access';
@@ -61,9 +62,11 @@ function deferred() {
 async function cleanup() {
   await prisma.$transaction(async (tx) => {
     await truncateIntegrationBillingData(tx);
+    await tx.billingProductCatalog.deleteMany({ where: { catalogReleaseId: `${DOMAIN_PREFIX}-capacity-release` } });
+    await tx.billingCatalogRelease.deleteMany({ where: { id: `${DOMAIN_PREFIX}-capacity-release` } });
   });
   await prisma.division.deleteMany({ where: { id: { startsWith: `${DOMAIN_PREFIX}-division-` } } });
-  await prisma.liga.deleteMany({ where: { id: `${DOMAIN_PREFIX}-league` } });
+  await prisma.liga.deleteMany({ where: { userId: USER_ID } });
   await prisma.ubicacion.deleteMany({ where: { id: `${DOMAIN_PREFIX}-location` } });
   await prisma.categoria.deleteMany({ where: { id: `${DOMAIN_PREFIX}-category` } });
   await prisma.tipo.deleteMany({ where: { id: `${DOMAIN_PREFIX}-type` } });
@@ -438,13 +441,78 @@ describe('effective billing access foundation', () => {
       await expect(divisionService.update(fallbackId, { nombre: 'Fallback editable' }, actor))
         .resolves.toMatchObject({ nombre: 'Fallback editable' });
       await expect(divisionService.update(readOnlyId, { nombre: 'Fallback bloqueada' }, actor))
-        .rejects.toMatchObject({ code: 'BILLING_RESOURCE_READ_ONLY' });
+        .resolves.toMatchObject({ nombre: 'Fallback bloqueada' });
     } finally {
       env.BILLING_RESOURCE_ACCESS_ENFORCEMENT_ENABLED = previousEnforcement;
     }
   }, 45_000);
 
-  test('materializes one period idempotently without changing public access', async () => {
+  test('creates after paid expiry without allocating a historical free grant', async () => {
+    const { account, normalized } = await setup();
+    await createDivisions();
+    await prisma.division.deleteMany({ where: { ligaId: `${DOMAIN_PREFIX}-league` } });
+    await persistLedgerAndMaterializeStoreAccess(account.id, normalized);
+
+    const expired = voluntarilyExpiredEvidence(normalized, new Date(Date.now() - 1_000));
+    await persistLedgerAndMaterializeStoreAccess(account.id, expired);
+    await expect(prisma.freeManagementGrant.count({ where: { billingAccountId: account.id } }))
+      .resolves.toBe(0);
+
+    const previousEnforcement = env.BILLING_RESOURCE_ACCESS_ENFORCEMENT_ENABLED;
+    env.BILLING_RESOURCE_ACCESS_ENFORCEMENT_ENABLED = true;
+    try {
+      const actor = { id: USER_ID, email: `${USER_ID}@example.test`, rol: 'LIGA' as const };
+      const created = await divisionService.create({
+        nombre: 'Primera posterior a expiracion',
+        maxEquipos: 8,
+        ligaId: `${DOMAIN_PREFIX}-league`,
+        categoriaId: `${DOMAIN_PREFIX}-category`,
+        tipoId: `${DOMAIN_PREFIX}-type`,
+        estadoLigaId: `${DOMAIN_PREFIX}-status`,
+        tipoCompetenciaId: `${DOMAIN_PREFIX}-competition`,
+      }, actor);
+
+      await expect(prisma.freeManagementGrant.findMany({ where: { billingAccountId: account.id } }))
+        .resolves.toEqual([]);
+      await expect(divisionService.update(created.id, { nombre: 'Editable sin grant' }, actor))
+        .resolves.toMatchObject({ nombre: 'Editable sin grant' });
+    } finally {
+      env.BILLING_RESOURCE_ACCESS_ENFORCEMENT_ENABLED = previousEnforcement;
+    }
+  }, 45_000);
+
+  test('repairs an existing first division after unassigned paid expiration idempotently', async () => {
+    const { account, normalized } = await setup();
+    await persistLedgerAndMaterializeStoreAccess(account.id, normalized);
+    const expired = voluntarilyExpiredEvidence(normalized, new Date(Date.now() - 1_000));
+    await persistLedgerAndMaterializeStoreAccess(account.id, expired);
+    await createDivisions();
+    await prisma.division.deleteMany({
+      where: { id: { in: [`${DOMAIN_PREFIX}-division-b`, `${DOMAIN_PREFIX}-division-c`] } },
+    });
+
+    await expect(repairPostExpirationFreeGrant(prisma, account.id)).resolves.toEqual({ status: 'REPAIRED' });
+    await expect(repairPostExpirationFreeGrant(prisma, account.id)).resolves.toEqual({
+      status: 'UNCHANGED', reason: 'GRANT_EXISTS',
+    });
+    await expect(prisma.freeManagementGrant.findMany({ where: { billingAccountId: account.id } }))
+      .resolves.toEqual([
+        expect.objectContaining({
+          source: 'PAID_EXPIRATION',
+          divisionId: `${DOMAIN_PREFIX}-division-a`,
+          endedAt: null,
+        }),
+      ]);
+    await expect(prisma.billingAuditLog.count({
+      where: {
+        targetType: 'BillingAccount',
+        targetId: account.id,
+        reason: 'POST_EXPIRATION_FIRST_DIVISION',
+      },
+    })).resolves.toBe(1);
+  }, 45_000);
+
+  test('materializes one historical period idempotently without changing general limits', async () => {
     const { account, normalized } = await setup();
 
     await persistLedgerAndMaterializeStoreAccess(account.id, normalized);
@@ -458,7 +526,8 @@ describe('effective billing access foundation', () => {
       state: 'PAID', capacity: 2, assignments: [],
     });
     expect(await getBillingState(USER_ID)).toMatchObject({
-      effectiveAccess: 'FREE', effectiveCapacity: 1, purchasesEnabled: false,
+      effectiveCapacity: 5, purchasesEnabled: false,
+      limits: { teams: null, leagues: null, divisions: 5 },
     });
   }, 30_000);
 
@@ -507,7 +576,8 @@ describe('effective billing access foundation', () => {
       where: { action: 'BILLING_DIVISION_ASSIGNED', targetId: freeAssignment.id },
     })).toBe(1);
     await expect(getBillingState(USER_ID)).resolves.toMatchObject({
-      effectiveAccess: 'FREE', effectiveCapacity: 1, freeManagementGrant: null, purchasesEnabled: false,
+      effectiveCapacity: 5, freeManagementGrant: null, purchasesEnabled: false,
+      limits: { teams: null, leagues: null, divisions: 5 },
     });
     await expect(resolvePaidAccessShadow(account.id)).resolves.toMatchObject({
       state: 'PAID', capacity: 2,
@@ -592,6 +662,51 @@ describe('effective billing access foundation', () => {
     await expect(prisma.billingVerification.findUniqueOrThrow({ where: { checkoutAttemptId: attempt.id } }))
       .resolves.toMatchObject({ status: 'VERIFIED', attemptCount: 1, verifiedAt: expect.any(Date) });
   }, 30_000);
+
+  test('rejects a checkout verification without assigning a verified timestamp', async () => {
+    const { account } = await setup();
+    const selection = await prisma.billingPurchaseSelection.create({
+      data: {
+        billingAccountId: account.id, logicalProductId: 'tenka_capacity_2',
+        billingInterval: 'MONTHLY', targetCapacity: 2,
+      },
+    });
+    const attempt = await prisma.billingCheckoutAttempt.create({
+      data: {
+        billingAccountId: account.id, purchaseSelectionId: selection.id, store: 'GOOGLE',
+        catalogReleaseIdSnapshot: 'integration-release', logicalProductIdSnapshot: 'tenka_capacity_2',
+        billingIntervalSnapshot: 'MONTHLY', targetCapacitySnapshot: 2,
+        offeringIdSnapshot: 'capacity_2', packageIdSnapshot: '$rc_monthly',
+        storeProductIdSnapshot: 'tenka_capacity_2', basePlanIdSnapshot: 'monthly',
+        idempotencyKey: 'rejected-checkout-1', requestFingerprint: 'e'.repeat(64),
+        startedAt: new Date(), status: 'VERIFICATION_PENDING',
+      },
+    });
+    const verification = await prisma.billingVerification.create({
+      data: {
+        billingAccountId: account.id, checkoutAttemptId: attempt.id, store: 'GOOGLE',
+        idempotencyKey: 'rejected-verify-1', requestFingerprint: 'f'.repeat(64), requestedAt: new Date(),
+      },
+    });
+    const attemptedAt = new Date();
+
+    await expect(prisma.billingVerification.update({
+      where: { id: verification.id },
+      data: { status: 'REJECTED', verifiedAt: attemptedAt, lastAttemptAt: attemptedAt },
+    })).rejects.toThrow();
+
+    await expect(prisma.billingVerification.update({
+      where: { id: verification.id },
+      data: {
+        status: 'REJECTED', lastAttemptAt: attemptedAt,
+        attemptCount: { increment: 1 }, lastErrorCode: 'preview_abandoned_no_commercial_evidence',
+      },
+      select: { status: true, verifiedAt: true, attemptCount: true, lastErrorCode: true },
+    })).resolves.toEqual({
+      status: 'REJECTED', verifiedAt: null, attemptCount: 1,
+      lastErrorCode: 'preview_abandoned_no_commercial_evidence',
+    });
+  });
 
   test('consumes an empty repurchase selection after expiration without rolling historical assignments', async () => {
     const { account, normalized } = await setup();
@@ -752,7 +867,7 @@ describe('effective billing access foundation', () => {
     })).toBe(1);
     await expect(resolvePaidAccessShadow(account.id)).resolves.toMatchObject({ state: 'NONE' });
     await expect(getBillingState(USER_ID)).resolves.toMatchObject({
-      effectiveAccess: 'FREE', effectiveCapacity: 1, purchasesEnabled: false,
+      effectiveAccess: 'FREE', effectiveCapacity: 5, purchasesEnabled: false,
     });
   }, 30_000);
 
@@ -781,12 +896,12 @@ describe('effective billing access foundation', () => {
     env.BILLING_RESOURCE_ACCESS_ENFORCEMENT_ENABLED = true;
     try {
       await expect(divisionService.update(
-        `${DOMAIN_PREFIX}-division-a`, { nombre: 'No debe persistir' }, actor,
-      )).rejects.toMatchObject({ code: 'BILLING_EVIDENCE_INVALID' });
+        `${DOMAIN_PREFIX}-division-a`, { nombre: 'Editable con evidencia histórica conflictiva' }, actor,
+      )).resolves.toMatchObject({ nombre: 'Editable con evidencia histórica conflictiva' });
       await expect(divisionService.delete(`${DOMAIN_PREFIX}-division-a`, actor))
-        .rejects.toMatchObject({ code: 'BILLING_EVIDENCE_INVALID' });
-      await expect(prisma.division.findUniqueOrThrow({ where: { id: `${DOMAIN_PREFIX}-division-a` } }))
-        .resolves.toMatchObject({ nombre: 'Division a' });
+        .resolves.toBeUndefined();
+      await expect(prisma.division.findUnique({ where: { id: `${DOMAIN_PREFIX}-division-a` } }))
+        .resolves.toBeNull();
     } finally {
       env.BILLING_RESOURCE_ACCESS_ENFORCEMENT_ENABLED = previousEnforcement;
     }
@@ -850,7 +965,7 @@ describe('effective billing access foundation', () => {
     });
   }, 30_000);
 
-  test('keeps the oldest assignments and compacts them deterministically on downgrade', async () => {
+  test.each([false, true])('rolls over downgrade assignments with explicit selection=%s, otherwise oldest-first', async (explicitSelection) => {
     const { account, normalized } = await setup();
     const capacityThree = revisedCommercialEvidence(normalized, {
       capacity: 3,
@@ -888,6 +1003,42 @@ describe('effective billing access foundation', () => {
       providerStatusUpdatedAt: new Date().toISOString(),
     });
 
+    if (explicitSelection) {
+      const products = MX_2026_09_V1_CATALOG_MANIFEST.products.filter((product) => product.store === 'GOOGLE' && product.billingInterval === 'MONTHLY' && [2, 3].includes(product.capacity));
+      await prisma.billingCatalogRelease.create({ data: { id: `${DOMAIN_PREFIX}-capacity-release`, version: `${DOMAIN_PREFIX}-capacity`, environment: 'PREVIEW',
+        products: { create: products.map((product) => ({ ...product, id: `${DOMAIN_PREFIX}-variant-${product.capacity}` })) },
+      } });
+      const primary = await prisma.billingProviderPeriod.findUniqueOrThrow({ where: { id: firstPeriod.primaryProviderPeriodId! }, include: { subscription: true } });
+      const createdAt = new Date(ACTIVE_PERIOD_START.getTime() + 1_000);
+      const operation = await prisma.billingChangeOperation.create({ data: {
+        billingAccountId: account.id, providerSubscriptionChainId: primary.subscription.providerSubscriptionChainId,
+        type: 'GOOGLE_CAPACITY_CHANGE', store: 'GOOGLE', status: 'FIRST_PURCHASE_PENDING',
+        idempotencyKey: `${DOMAIN_PREFIX}-reduce-key`, requestFingerprint: 'a'.repeat(64),
+        sourceVariantId: `${DOMAIN_PREFIX}-variant-3`, intermediateVariantId: `${DOMAIN_PREFIX}-variant-2`, targetVariantId: `${DOMAIN_PREFIX}-variant-2`,
+        sourceBillingPeriodId: firstPeriod.id, renewalDivisionIds: [`${DOMAIN_PREFIX}-division-c`, `${DOMAIN_PREFIX}-division-b`], createdAt,
+      } });
+      const product = products.find(({ capacity }) => capacity === 2)!;
+      const attempt = await prisma.billingCheckoutAttempt.create({ data: {
+        billingAccountId: account.id, changeOperationId: operation.id, purpose: 'PRODUCT_CHANGE_FIRST_STEP', store: 'GOOGLE',
+        catalogReleaseIdSnapshot: `${DOMAIN_PREFIX}-capacity-release`, logicalProductIdSnapshot: product.logicalProductId,
+        billingIntervalSnapshot: product.billingInterval, targetCapacitySnapshot: product.capacity,
+        offeringIdSnapshot: product.revenueCatOfferingId, packageIdSnapshot: product.revenueCatPackageId,
+        storeProductIdSnapshot: product.storeProductId, basePlanIdSnapshot: product.basePlanId,
+        revenueCatProductIdentifierSnapshot: product.revenueCatProductIdentifier,
+        idempotencyKey: `${DOMAIN_PREFIX}-reduce-attempt`, requestFingerprint: 'a'.repeat(64), startedAt: createdAt,
+        status: 'VERIFIED', terminalAt: createdAt,
+      } });
+      const verification = await prisma.billingVerification.create({ data: {
+        billingAccountId: account.id, checkoutAttemptId: attempt.id, store: 'GOOGLE',
+        idempotencyKey: `${DOMAIN_PREFIX}-reduce-verify`, requestFingerprint: 'a'.repeat(64), requestedAt: createdAt,
+        status: 'VERIFIED', providerSubscriptionChainId: primary.subscription.providerSubscriptionChainId, verifiedAt: createdAt,
+      } });
+      await prisma.billingChangeOperation.update({ where: { id: operation.id }, data: { status: 'FIRST_VERIFICATION_PENDING', version: { increment: 1 } } });
+      await prisma.billingChangeOperation.update({ where: { id: operation.id }, data: { status: 'FIRST_VERIFIED', firstVerificationId: verification.id, version: { increment: 1 } } });
+      await prisma.billingChangeOperation.update({ where: { id: operation.id }, data: { status: 'SCHEDULED', scheduledAt: RENEWAL_PERIOD_START, version: { increment: 1 } } });
+      expect(await prisma.divisionCapacityAssignment.count({ where: { billingPeriodId: firstPeriod.id } })).toBe(3);
+    }
+
     await persistLedgerAndMaterializeStoreAccess(account.id, downgrade);
 
     const currentPeriod = await prisma.billingPeriod.findFirstOrThrow({
@@ -898,13 +1049,13 @@ describe('effective billing access foundation', () => {
     expect(currentPeriod.assignments).toMatchObject([
       {
         slotNumber: 1,
-        divisionIdSnapshot: `${DOMAIN_PREFIX}-division-a`,
-        assignmentSource: 'RENEWAL_FALLBACK',
+        divisionIdSnapshot: `${DOMAIN_PREFIX}-division-${explicitSelection ? 'c' : 'a'}`,
+        assignmentSource: explicitSelection ? 'RENEWAL_SELECTION' : 'RENEWAL_FALLBACK',
       },
       {
         slotNumber: 2,
         divisionIdSnapshot: `${DOMAIN_PREFIX}-division-b`,
-        assignmentSource: 'RENEWAL_FALLBACK',
+        assignmentSource: explicitSelection ? 'RENEWAL_SELECTION' : 'RENEWAL_FALLBACK',
       },
     ]);
   }, 30_000);
@@ -1070,13 +1221,43 @@ describe('effective billing access foundation', () => {
     })).resolves.toEqual({ divisionId: null, divisionNameSnapshot: 'Division a', slotNumber: 1 });
   }, 30_000);
 
-  test('creates a paid division and consumes the last slot atomically under concurrency', async () => {
+  test('allows the fifth division across leagues, rejects the sixth and permits unpaid editing', async () => {
+    await setup();
+    await createDivisions();
+    const actor = { id: USER_ID, email: `${USER_ID}@example.test`, rol: 'LIGA' as const };
+    const secondLeague = await ligaService.create({
+      nombre: `${DOMAIN_PREFIX} segunda liga`, descripcion: 'Sin suscripción',
+      ubicacionId: `${DOMAIN_PREFIX}-location`,
+    }, actor);
+    const base = {
+      maxEquipos: 8, ligaId: secondLeague.id,
+      categoriaId: `${DOMAIN_PREFIX}-category`, tipoId: `${DOMAIN_PREFIX}-type`,
+      estadoLigaId: `${DOMAIN_PREFIX}-status`, tipoCompetenciaId: `${DOMAIN_PREFIX}-competition`,
+    };
+    const previousEnforcement = env.BILLING_RESOURCE_ACCESS_ENFORCEMENT_ENABLED;
+    env.BILLING_RESOURCE_ACCESS_ENFORCEMENT_ENABLED = true;
+    try {
+      await divisionService.create({ ...base, nombre: 'Cuarta gratuita' }, actor);
+      const fifth = await divisionService.create({ ...base, nombre: 'Quinta gratuita' }, actor);
+      await expect(divisionService.create({ ...base, nombre: 'Sexta rechazada' }, actor))
+        .rejects.toMatchObject({
+          statusCode: 422, code: 'QUOTA_DIVISIONS_EXCEEDED',
+          details: { resource: 'divisions', limit: 5, usage: 5, delta: 1 },
+        });
+      await expect(divisionService.update(fifth.id, { nombre: 'Quinta editable sin pago' }, actor))
+        .resolves.toMatchObject({ nombre: 'Quinta editable sin pago' });
+      expect(await prisma.division.count({ where: { liga: { userId: USER_ID } } })).toBe(5);
+      expect(await prisma.billingPeriod.count({ where: { billingAccount: { userId: USER_ID } } })).toBe(0);
+      expect(await prisma.freeManagementGrant.count({ where: { userId: USER_ID } })).toBe(0);
+    } finally {
+      env.BILLING_RESOURCE_ACCESS_ENFORCEMENT_ENABLED = previousEnforcement;
+    }
+  }, 45_000);
+
+  test('serializes the fifth division independently of paid slots', async () => {
     const { account, normalized } = await setup();
     await persistLedgerAndMaterializeStoreAccess(account.id, normalized);
     await createDivisions();
-    await prisma.division.deleteMany({
-      where: { id: { in: [`${DOMAIN_PREFIX}-division-b`, `${DOMAIN_PREFIX}-division-c`] } },
-    });
     const period = await prisma.billingPeriod.findFirstOrThrow({ where: { billingAccountId: account.id } });
     await assignDivisionCapacity({
       billingPeriodId: period.id,
@@ -1097,6 +1278,7 @@ describe('effective billing access foundation', () => {
         tipoCompetenciaId: `${DOMAIN_PREFIX}-competition`,
       };
       const actor = { id: USER_ID, email: `${USER_ID}@example.test`, rol: 'LIGA' as const };
+      await divisionService.create({ ...base, nombre: 'Cuarta división' }, actor);
       const contenders = await Promise.allSettled([
         divisionService.create({ ...base, nombre: 'Contendiente uno' }, actor),
         divisionService.create({ ...base, nombre: 'Contendiente dos' }, actor),
@@ -1104,14 +1286,14 @@ describe('effective billing access foundation', () => {
 
       expect(contenders.filter(({ status }) => status === 'fulfilled')).toHaveLength(1);
       expect(contenders.filter(({ status }) => status === 'rejected')).toHaveLength(1);
-      expect(await prisma.division.count({ where: { ligaId: `${DOMAIN_PREFIX}-league` } })).toBe(2);
-      expect(await prisma.divisionCapacityAssignment.count({ where: { billingPeriodId: period.id } })).toBe(2);
+      expect(await prisma.division.count({ where: { ligaId: `${DOMAIN_PREFIX}-league` } })).toBe(5);
+      expect(await prisma.divisionCapacityAssignment.count({ where: { billingPeriodId: period.id } })).toBe(1);
     } finally {
       env.BILLING_RESOURCE_ACCESS_ENFORCEMENT_ENABLED = previousEnforcement;
     }
   }, 30_000);
 
-  test('enforces the free boundary on real mutations while preserving deletion', async () => {
+  test('allows free mutations beyond the historical free grant and preserves deletion', async () => {
     const { account } = await setup();
     await createDivisions();
     await prisma.freeManagementGrant.create({
@@ -1131,10 +1313,10 @@ describe('effective billing access foundation', () => {
         `${DOMAIN_PREFIX}-division-a`, { nombre: 'Division gratuita editable' }, actor,
       )).resolves.toMatchObject({ nombre: 'Division gratuita editable' });
       await expect(divisionService.update(
-        `${DOMAIN_PREFIX}-division-b`, { nombre: 'No debe persistir' }, actor,
-      )).rejects.toMatchObject({ code: 'BILLING_RESOURCE_READ_ONLY' });
+        `${DOMAIN_PREFIX}-division-b`, { nombre: 'Editable sin grant' }, actor,
+      )).resolves.toMatchObject({ nombre: 'Editable sin grant' });
       await expect(prisma.division.findUniqueOrThrow({ where: { id: `${DOMAIN_PREFIX}-division-b` } }))
-        .resolves.toMatchObject({ nombre: 'Division b' });
+        .resolves.toMatchObject({ nombre: 'Editable sin grant' });
       await expect(divisionService.delete(`${DOMAIN_PREFIX}-division-b`, actor)).resolves.toBeUndefined();
       await expect(prisma.division.findUnique({ where: { id: `${DOMAIN_PREFIX}-division-b` } })).resolves.toBeNull();
     } finally {
@@ -1142,7 +1324,7 @@ describe('effective billing access foundation', () => {
     }
   }, 30_000);
 
-  test('enforces paid and local-grace assignments on real division mutations', async () => {
+  test('allows mutations independent of paid and local-grace assignments', async () => {
     const { account, normalized } = await setup();
     await createDivisions();
     await persistLedgerAndMaterializeStoreAccess(account.id, normalized);
@@ -1159,7 +1341,7 @@ describe('effective billing access foundation', () => {
       await expect(divisionService.update(assignedIds[0], { nombre: 'Paid assigned' }, actor))
         .resolves.toMatchObject({ nombre: 'Paid assigned' });
       await expect(divisionService.update(unassignedId, { nombre: 'Paid unassigned' }, actor))
-        .rejects.toMatchObject({ code: 'BILLING_RESOURCE_READ_ONLY' });
+        .resolves.toMatchObject({ nombre: 'Paid unassigned' });
 
       const failed = failedBillingEvidence(normalized, period.assignments[0].assignedAt);
       await persistLedgerAndMaterializeStoreAccess(account.id, failed);
@@ -1167,15 +1349,15 @@ describe('effective billing access foundation', () => {
       await expect(divisionService.update(assignedIds[1], { nombre: 'Grace assigned' }, actor))
         .resolves.toMatchObject({ nombre: 'Grace assigned' });
       await expect(divisionService.update(unassignedId, { nombre: 'Grace unassigned' }, actor))
-        .rejects.toMatchObject({ code: 'BILLING_RESOURCE_READ_ONLY' });
+        .resolves.toMatchObject({ nombre: 'Grace unassigned' });
       await expect(prisma.division.findUniqueOrThrow({ where: { id: unassignedId } }))
-        .resolves.toMatchObject({ nombre: expect.not.stringMatching(/unassigned/i) });
+        .resolves.toMatchObject({ nombre: 'Grace unassigned' });
     } finally {
       env.BILLING_RESOURCE_ACCESS_ENFORCEMENT_ENABLED = previousEnforcement;
     }
   }, 45_000);
 
-  test('projects private management DTOs without exposing them to a foreign reader', async () => {
+  test('omits retired management gates for owners and foreign readers', async () => {
     const { account, normalized } = await setup();
     await createDivisions();
     await persistLedgerAndMaterializeStoreAccess(account.id, normalized);
@@ -1190,15 +1372,16 @@ describe('effective billing access foundation', () => {
     const previousEnforcement = env.BILLING_RESOURCE_ACCESS_ENFORCEMENT_ENABLED;
     env.BILLING_RESOURCE_ACCESS_ENFORCEMENT_ENABLED = true;
     try {
-      await expect(divisionService.getById(assignedId, owner))
-        .resolves.toMatchObject({ managementAccess: 'FULL', managementReason: 'PAID_ASSIGNED' });
-      await expect(divisionService.getById(unassignedId, owner))
-        .resolves.toMatchObject({ managementAccess: 'READ_ONLY', managementReason: 'UNASSIGNED' });
       const listed = await divisionService.listByLiga(`${DOMAIN_PREFIX}-league`, owner);
-      expect(listed.find(({ id }) => id === assignedId)).toMatchObject({ managementAccess: 'FULL' });
-      expect(listed.find(({ id }) => id === unassignedId)).toMatchObject({ managementAccess: 'READ_ONLY' });
-      await expect(ligaService.getById(`${DOMAIN_PREFIX}-league`, owner))
-        .resolves.toMatchObject({ managementAccess: 'FULL', managementReason: 'PAID_ASSIGNED' });
+      for (const value of [
+        await divisionService.getById(assignedId, owner),
+        await divisionService.getById(unassignedId, owner),
+        ...listed,
+        await ligaService.getById(`${DOMAIN_PREFIX}-league`, owner),
+      ]) {
+        expect(value).not.toHaveProperty('managementAccess');
+        expect(value).not.toHaveProperty('managementReason');
+      }
 
       const foreignDivision = await divisionService.getById(assignedId, foreign);
       const foreignList = await divisionService.listByLiga(`${DOMAIN_PREFIX}-league`, foreign);
@@ -1213,7 +1396,7 @@ describe('effective billing access foundation', () => {
     }
   }, 45_000);
 
-  test('rolls back a shared-resource mutation when any paid division is unassigned', async () => {
+  test('allows shared-resource mutations when a paid division is unassigned', async () => {
     const { account, normalized } = await setup();
     await createDivisions();
     await persistLedgerAndMaterializeStoreAccess(account.id, normalized);
@@ -1225,10 +1408,10 @@ describe('effective billing access foundation', () => {
     env.BILLING_RESOURCE_ACCESS_ENFORCEMENT_ENABLED = true;
     try {
       await expect(ligaService.updateArbitro(
-        `${DOMAIN_PREFIX}-league`, referee.id, { nombre: 'No debe persistir' }, actor,
-      )).rejects.toMatchObject({ code: 'BILLING_SHARED_RESOURCE_LOCKED' });
+        `${DOMAIN_PREFIX}-league`, referee.id, { nombre: 'Editable sin plan' }, actor,
+      )).resolves.toMatchObject({ nombre: 'Editable sin plan' });
       await expect(prisma.ligaArbitro.findUniqueOrThrow({ where: { id: referee.id } }))
-        .resolves.toMatchObject({ nombre: 'Arbitro original' });
+        .resolves.toMatchObject({ nombre: 'Editable sin plan' });
     } finally {
       env.BILLING_RESOURCE_ACCESS_ENFORCEMENT_ENABLED = previousEnforcement;
     }

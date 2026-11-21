@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { historicalScheduledChangeCompletion } from './scheduledChangeEvidence';
 import { prisma } from '../../config/database';
 import { env } from '../../config/env';
 import type { BillingInterval, Prisma, PrismaClient } from '../../generated/prisma/client';
@@ -74,7 +75,7 @@ function isPurchaseTransition(input: {
   action: 'BILLING_PERIOD_MATERIALIZED' | 'BILLING_PERIOD_SUPERSEDED'
     | 'BILLING_PERIOD_ENDED' | 'BILLING_CAPACITY_GRANTED' | 'BILLING_DIVISION_ASSIGNED'
     | 'BILLING_MATERIALIZATION_BLOCKED' | 'BILLING_PURCHASE_SELECTION_UPDATED'
-    | 'BILLING_CHECKOUT_ATTEMPT_COMPLETED' | 'BILLING_VERIFICATION_COMPLETED',
+    | 'BILLING_CHECKOUT_ATTEMPT_COMPLETED' | 'BILLING_VERIFICATION_COMPLETED' | 'BILLING_CHANGE_OPERATION_COMPLETED',
   targetType: string,
   targetId: string,
   metadataRedacted: Prisma.InputJsonObject,
@@ -515,20 +516,25 @@ async function reconcileGoogleTwoStepChangeOperation(
 ): Promise<void> {
   const operation = await tx.billingChangeOperation.findFirst({
     where: {
-      billingAccountId, type: 'GOOGLE_TWO_STEP',
+      billingAccountId, type: { in: ['GOOGLE_TWO_STEP', 'GOOGLE_CAPACITY_CHANGE'] },
       status: { in: ['FIRST_PURCHASE_PENDING', 'FIRST_VERIFICATION_PENDING', 'SECOND_STEP_PENDING', 'SCHEDULED'] },
     },
     orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
     select: {
-      id: true, status: true, version: true, providerSubscriptionChainId: true, scheduledAt: true,
+      id: true, type: true, status: true, version: true, providerSubscriptionChainId: true, scheduledAt: true, secondVerificationId: true, firstVerificationId: true,
       intermediateVariant: true, targetVariant: true,
       providerSubscriptionChain: { select: { providerChainReference: true } },
+      firstVerification: { select: {
+        providerSubscriptionChainId: true,
+        providerSubscriptionChain: { select: { providerChainReference: true } },
+      } },
       checkoutAttempts: {
         where: { purpose: { in: ['PRODUCT_CHANGE_FIRST_STEP', 'PRODUCT_CHANGE_FINAL_STEP'] } },
         orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
         select: {
-          id: true, purpose: true, status: true, version: true, requestFingerprint: true,
-          verification: { select: { id: true, status: true, attemptCount: true } },
+          id: true, purpose: true, status: true, version: true, requestFingerprint: true, startedAt: true,
+          verification: { select: { id: true, status: true, attemptCount: true, providerSubscriptionChainId: true,
+            providerSubscriptionChain: { select: { providerChainReference: true } } } },
         },
       },
     },
@@ -536,8 +542,65 @@ async function reconcileGoogleTwoStepChangeOperation(
   if (!operation) return;
   if (normalized.issues.some(({ severity }) => severity === 'BLOCKING')) return;
   const expectedEnvironment = env.APP_ENV === 'production' ? 'PRODUCTION' : 'SANDBOX';
-  const subscription = normalized.subscriptions.find((candidate) =>
-    candidate.providerChainReference === operation.providerSubscriptionChain.providerChainReference);
+  const single = operation.type === 'GOOGLE_CAPACITY_CHANGE';
+  const firstStep = ['FIRST_PURCHASE_PENDING', 'FIRST_VERIFICATION_PENDING'].includes(operation.status);
+  const sourceChainId = !firstStep && operation.firstVerification?.providerSubscriptionChainId
+    ? operation.firstVerification.providerSubscriptionChainId : operation.providerSubscriptionChainId;
+  const sourceReference = !firstStep && operation.firstVerification?.providerSubscriptionChain
+    ? operation.firstVerification.providerSubscriptionChain.providerChainReference
+    : operation.providerSubscriptionChain.providerChainReference;
+  const sourceSubscription = normalized.subscriptions.find((candidate) => candidate.providerChainReference === sourceReference);
+  const finalAttempt = operation.checkoutAttempts.find(({ purpose }) => purpose === (single ? 'PRODUCT_CHANGE_FIRST_STEP' : 'PRODUCT_CHANGE_FINAL_STEP'));
+  if (operation.status === 'SCHEDULED' && finalAttempt?.status === 'VERIFIED'
+    && finalAttempt.verification?.status === 'VERIFIED' && finalAttempt.verification.id === (single ? operation.firstVerificationId : operation.secondVerificationId)) {
+    const completedAt = historicalScheduledChangeCompletion({
+      normalized, target: operation.targetVariant, environment: expectedEnvironment, now,
+      attemptStartedAt: finalAttempt.startedAt, source: sourceSubscription,
+      verifiedChainReference: finalAttempt.verification.providerSubscriptionChain?.providerChainReference
+        ?? (finalAttempt.verification.providerSubscriptionChainId === sourceChainId ? sourceReference : null),
+    });
+    if (completedAt) {
+      await tx.billingChangeOperation.update({ where: { id: operation.id }, data: {
+        status: 'COMPLETED', completedAt, version: { increment: 1 },
+      } });
+      await audit(tx, 'BILLING_CHANGE_OPERATION_COMPLETED', 'BillingChangeOperation', operation.id, {
+        historicalEvidence: true, accessGranted: false, targetCapacity: operation.targetVariant.capacity,
+      });
+      return;
+    }
+  }
+  let subscription = sourceSubscription;
+  let verifiedChainId = sourceChainId;
+  const expectedVariant = firstStep ? operation.intermediateVariant : operation.targetVariant;
+  const matchesVariant = (product: { logicalProductId: string; storeProductId: string; basePlanId: string | null; capacity: number; billingInterval: string } | null) =>
+    product !== null && product.logicalProductId === expectedVariant.logicalProductId
+      && product.storeProductId === expectedVariant.storeProductId && product.basePlanId === expectedVariant.basePlanId
+      && product.capacity === expectedVariant.capacity && product.billingInterval === expectedVariant.billingInterval;
+  const activeAttempt = operation.checkoutAttempts.find(({ purpose }) => purpose ===
+    (firstStep || single ? 'PRODUCT_CHANGE_FIRST_STEP' : 'PRODUCT_CHANGE_FINAL_STEP'));
+  // Google can expose a replacement as a new RevenueCat subscription. Require
+  // canonical continuity within provider timestamp precision (one second), not
+  // merely another active product on the account.
+  if (sourceSubscription?.providerStatus === 'EXPIRED' && !sourceSubscription.entitlementActive
+    && sourceSubscription.storeEnvironment === expectedEnvironment && sourceSubscription.ownershipType === 'PURCHASED'
+    && sourceSubscription.canonicalEvidenceReference && !sourceSubscription.pendingPayment
+    && sourceSubscription.providerAccessEndsAt && activeAttempt) {
+    const candidates = normalized.subscriptions.filter((candidate) =>
+      candidate.providerChainReference !== sourceReference && candidate.storeEnvironment === expectedEnvironment
+      && candidate.ownershipType === 'PURCHASED' && candidate.entitlementActive
+      && candidate.eligibleForNewAccess && !candidate.pendingPayment && matchesVariant(candidate.currentProduct)
+      && candidate.transactions.some((transaction) => matchesVariant(transaction)
+        && transaction.purchasedAt >= activeAttempt.startedAt
+        && Math.abs(transaction.purchasedAt.getTime() - sourceSubscription.providerAccessEndsAt!.getTime()) <= 1_000));
+    if (candidates.length !== 1) return;
+    const chain = await tx.billingProviderSubscriptionChain.findFirst({
+      where: { billingAccountId, store: 'GOOGLE', providerChainReference: candidates[0].providerChainReference },
+      select: { id: true },
+    });
+    if (!chain) return;
+    subscription = candidates[0];
+    verifiedChainId = chain.id;
+  }
   if (!subscription
     || subscription.storeEnvironment !== expectedEnvironment
     || subscription.ownershipType !== 'PURCHASED'
@@ -564,19 +627,20 @@ async function reconcileGoogleTwoStepChangeOperation(
         idempotencyKey: `canonical:${attempt.id}`.slice(0, 128),
         requestFingerprint: attempt.requestFingerprint, requestedAt: now,
       },
-      select: { id: true, status: true, attemptCount: true },
+      select: { id: true, status: true, attemptCount: true, providerSubscriptionChainId: true },
     });
     if (verification.status === 'PENDING') {
       await tx.billingVerification.update({
         where: { id: verification.id },
         data: {
-          status: 'VERIFIED', providerSubscriptionChainId: operation.providerSubscriptionChainId,
+           status: 'VERIFIED', providerSubscriptionChainId: verifiedChainId,
           lastAttemptAt: now, verifiedAt: now,
           attemptCount: Math.max(1, verification.attemptCount), lastErrorCode: null,
         },
       });
     }
     if (verification.status !== 'PENDING' && verification.status !== 'VERIFIED') return null;
+    if (verification.status === 'VERIFIED' && verification.providerSubscriptionChainId !== verifiedChainId) return null;
     if (!['VERIFIED', 'CANCELED', 'REJECTED', 'OWNERSHIP_CONFLICT', 'ABANDONED'].includes(attempt.status)) {
       await tx.billingCheckoutAttempt.update({
         where: { id: attempt.id },
@@ -590,6 +654,24 @@ async function reconcileGoogleTwoStepChangeOperation(
     return verification.id;
   };
 
+  if (single && firstStep && (exact('current', operation.targetVariant) || exact('pending', operation.targetVariant))) {
+    const effective = exact('current', operation.targetVariant);
+    if (!effective && !subscription.pendingEffectiveAt) return;
+    if (operation.status === 'FIRST_PURCHASE_PENDING') {
+      await tx.billingChangeOperation.update({ where: { id: operation.id }, data: { status: 'FIRST_VERIFICATION_PENDING', version: { increment: 1 } } });
+    }
+    const verificationId = await verifyAttempt('PRODUCT_CHANGE_FIRST_STEP');
+    if (!verificationId) return;
+    await tx.billingChangeOperation.update({ where: { id: operation.id }, data: {
+      status: 'FIRST_VERIFIED', firstVerificationId: verificationId, version: { increment: 1 },
+    } });
+    await tx.billingChangeOperation.update({ where: { id: operation.id }, data: {
+      status: effective ? 'COMPLETED' : 'SCHEDULED',
+      ...(effective ? { completedAt: now } : { scheduledAt: subscription.pendingEffectiveAt }), version: { increment: 1 },
+    } });
+    if (effective) await audit(tx, 'BILLING_CHANGE_OPERATION_COMPLETED', 'BillingChangeOperation', operation.id, { targetCapacity: operation.targetVariant.capacity });
+    return;
+  }
   if (operation.status === 'FIRST_PURCHASE_PENDING' && exact('current', operation.intermediateVariant)) {
     await tx.billingChangeOperation.update({
       where: { id: operation.id },
@@ -700,6 +782,8 @@ export async function materializeStoreEffectiveAccessInTransaction(
           providerPeriodKey: true,
           revision: true,
           logicalProductId: true,
+          storeProductId: true,
+          basePlanId: true,
           capacity: true,
           billingInterval: true,
           providerPeriodStart: true,
@@ -1119,7 +1203,22 @@ export async function materializeStoreEffectiveAccessInTransaction(
       providerTransactionId: primaryProviderPeriod.transaction?.providerTransactionId ?? null,
     })
     : { assignmentCount: 0, usedSelection: false };
-  const rolloverAssignments = !purchaseTransition && assignmentPredecessor ? planRolloverAssignments(
+  const capacityReduction = !purchaseTransition && !activeGrace && assignmentPredecessor && primaryProviderPeriod.capacity < predecessorCapacity
+    ? await tx.billingChangeOperation.findFirst({
+      where: {
+        billingAccountId, type: 'GOOGLE_CAPACITY_CHANGE', sourceBillingPeriodId: assignmentPredecessor.id,
+        status: 'COMPLETED',
+        firstVerification: { status: 'VERIFIED' },
+        targetVariant: { logicalProductId: primaryProviderPeriod.logicalProductId, storeProductId: primaryProviderPeriod.storeProductId,
+          basePlanId: primaryProviderPeriod.basePlanId, capacity: primaryProviderPeriod.capacity, billingInterval: primaryProviderPeriod.billingInterval },
+      }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], select: { renewalDivisionIds: true },
+    }) : null;
+  const rolloverAssignments = capacityReduction && assignmentPredecessor
+    ? capacityReduction.renewalDivisionIds.flatMap((id) => {
+      const assignment = assignmentPredecessor.assignments.find(({ divisionId }) => divisionId === id);
+      return assignment ? [assignment] : [];
+    }).map((assignment, index) => ({ ...assignment, slotNumber: index + 1, assignmentSource: 'RENEWAL_SELECTION' as const }))
+    : !purchaseTransition && assignmentPredecessor ? planRolloverAssignments(
     activeGrace
       ? assignmentPredecessor.assignments.filter(({ assignedAt }) => assignedAt <= activeGrace.startedAt)
       : assignmentPredecessor.assignments,
@@ -1192,6 +1291,7 @@ export async function persistLedgerAndMaterializeStoreAccess(
         return result;
       }, { isolationLevel: 'Serializable', maxWait: 5_000, timeout: 30_000 });
       signalBackgroundJob('billing-grace-expiry');
+      signalBackgroundJob('billing-change-followup');
       return result;
     } catch (error) {
       if ((error as { code?: unknown })?.code === 'P2034' && attempt < 2) continue;

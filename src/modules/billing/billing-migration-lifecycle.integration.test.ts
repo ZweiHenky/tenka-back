@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, test } from 'vitest';
 import { prisma } from '../../config/database';
 import { truncateIntegrationBillingData } from '../../test/integration/cleanup';
-import { ensureBillingAccount } from './service';
+import { ensureBillingAccount, getBillingState } from './service';
+import { env } from '../../config/env';
+import { createPaidExpirationFreeGrantInTransaction } from './localGraceService';
 import {
   applyExpiredBillingMigrationInTransaction,
   markMigrationPurchasedInTransaction,
@@ -33,7 +35,7 @@ async function cleanup() {
   });
   await prisma.$transaction((tx) => truncateIntegrationBillingData(tx));
   await prisma.division.deleteMany({ where: { id: { in: DIVISION_IDS } } });
-  await prisma.liga.deleteMany({ where: { id: `${PREFIX}-league` } });
+  await prisma.liga.deleteMany({ where: { userId: USER_ID } });
   await prisma.ubicacion.deleteMany({ where: { id: `${PREFIX}-location` } });
   await prisma.categoria.deleteMany({ where: { id: `${PREFIX}-category` } });
   await prisma.tipo.deleteMany({ where: { id: `${PREFIX}-type` } });
@@ -44,7 +46,7 @@ async function cleanup() {
 
 afterEach(cleanup);
 
-async function setupPreparedMigration() {
+async function setupPreparedMigration(suffix = '') {
   const existingPause = await prisma.billingOperationalPause.findFirst({
     where: { environment: 'PREVIEW', endedAt: null }, select: { id: true, startedAt: true },
   });
@@ -86,7 +88,7 @@ async function setupPreparedMigration() {
   });
   const migration = await prisma.billingMigrationAccess.create({
     data: {
-      id: `${PREFIX}-access`, billingAccountId: account.id, status: 'PREPARED',
+      id: `${PREFIX}-access${suffix ? `-${suffix}` : ''}`, billingAccountId: account.id, status: 'PREPARED',
       preparedAt: new Date(), preparedDivisionCount: divisions.length,
       divisions: {
         create: divisions.map((division, index) => ({
@@ -190,6 +192,63 @@ async function createActivePaidPeriod(billingAccountId: string) {
 }
 
 describe('billing migration lifecycle', () => {
+  test('preserves the purchased migration overlay and free fallback after paid expiry, without extending its deadline', async () => {
+    const originalEnforcement = env.BILLING_RESOURCE_ACCESS_ENFORCEMENT_ENABLED;
+    env.BILLING_RESOURCE_ACCESS_ENFORCEMENT_ENABLED = true;
+    try {
+      const { account } = await setupPreparedMigration('paid-expiry-fallback');
+      const migration = await activateMigrationFixture({
+        billingAccountId: account.id, actor: { userId: `${PREFIX}-admin`, requestId: `${PREFIX}-fallback-activation` },
+        reason: 'Integration purchased migration fallback',
+      });
+      const period = await createActivePaidPeriod(account.id);
+      await prisma.$transaction((tx) => markMigrationPurchasedInTransaction(tx, account.id));
+      const [{ now }] = await prisma.$queryRaw<Array<{ now: Date }>>`SELECT date_trunc('milliseconds', NOW()) AS now`;
+      await prisma.billingPeriod.update({ where: { id: period.id }, data: { endedEarlyAt: now, endReason: 'PROVIDER_CORRECTION' } });
+      await prisma.billingProviderSubscription.update({ where: { id: `${PREFIX}-subscription` }, data: {
+        providerStatus: 'EXPIRED', entitlementActive: false, providerAccessEndsAt: now,
+      } });
+      await prisma.$transaction((tx) => createPaidExpirationFreeGrantInTransaction(tx, {
+        billingAccountId: account.id, sourceBillingPeriodId: period.id, eligibleAt: now, grantedAt: now,
+      }));
+      await selectMigrationFreeDivision({
+        userId: USER_ID, divisionIdSnapshot: DIVISION_IDS[0], requestId: `${PREFIX}-fallback-select-first`,
+      });
+      await selectMigrationFreeDivision({
+        userId: USER_ID, divisionIdSnapshot: DIVISION_IDS[1], requestId: `${PREFIX}-fallback-change-choice`,
+      });
+      const state = await getBillingState(USER_ID, prisma);
+      expect(state).toMatchObject({ effectiveAccess: 'MIGRATION', effectiveCapacity: 5,
+        migrationOverlayActive: true, migrationDeadline: migration.deadline,
+        freeManagementGrant: { divisionId: DIVISION_IDS[0] },
+      });
+      const decision = await prisma.$transaction((tx) => resolveDivisionAccessShadowInTransaction(tx, { divisionId: DIVISION_IDS[1] }));
+      expect(decision).toMatchObject({ access: 'FULL', reason: 'MIGRATION', migrationDeadline: migration.deadline });
+      expect(await prisma.freeManagementGrant.count({ where: { billingAccountId: account.id, endedAt: null } })).toBe(1);
+
+      const expiryTime = new Date(migration.deadline!.getTime() + 1);
+      await prisma.$transaction((tx) => applyExpiredBillingMigrationInTransaction(tx, { migrationId: migration.id, now: expiryTime }));
+      await expect(getBillingState(USER_ID, prisma)).resolves.toMatchObject({ effectiveAccess: 'FREE', effectiveCapacity: 5 });
+      expect(await prisma.freeManagementGrant.count({ where: { billingAccountId: account.id, endedAt: null } })).toBe(1);
+      expect(await prisma.freeManagementGrant.findFirst({ where: { billingAccountId: account.id, endedAt: null } }))
+        .toMatchObject({ divisionIdSnapshot: DIVISION_IDS[1], source: 'MIGRATION_SELECTION' });
+      expect(await prisma.freeManagementGrant.findFirst({ where: { billingAccountId: account.id, source: 'PAID_EXPIRATION' } }))
+        .toMatchObject({ endReason: 'MIGRATION_SELECTION_REPLACED', endedAt: expiryTime });
+      await expect(selectMigrationFreeDivision({
+        userId: USER_ID, divisionIdSnapshot: DIVISION_IDS[0], requestId: `${PREFIX}-closed-choice`,
+      })).rejects.toMatchObject({ code: 'BILLING_MIGRATION_SELECTION_UNAVAILABLE' });
+      await expect(prisma.billingMigrationAccess.update({
+        where: { id: migration.id }, data: { selectedFreeDivisionIdSnapshot: DIVISION_IDS[0] },
+      })).rejects.toThrow('free selection is closed');
+      await expect(prisma.$transaction((tx) => applyExpiredBillingMigrationInTransaction(tx, { migrationId: migration.id, now: expiryTime })))
+        .resolves.toBe(false);
+      expect(await prisma.billingMigrationAccess.findUniqueOrThrow({ where: { id: migration.id } }))
+        .toMatchObject({ status: 'APPLIED', deadline: migration.deadline });
+    } finally {
+      env.BILLING_RESOURCE_ACCESS_ENFORCEMENT_ENABLED = originalEnforcement;
+    }
+  }, 30_000);
+
   test('activates atomically, exposes MIGRATION and preserves an explicit selection', async () => {
     const { account } = await setupPreparedMigration();
     const activated = await activateMigrationFixture({
@@ -226,7 +285,33 @@ describe('billing migration lifecycle', () => {
     expect(selectionRetry).not.toHaveProperty('divisions');
     await expect(selectMigrationFreeDivision({
       userId: USER_ID, divisionIdSnapshot: DIVISION_IDS[0], requestId: `${PREFIX}-select-conflict`,
-    })).rejects.toMatchObject({ statusCode: 409 });
+    })).resolves.toMatchObject({ status: 'SELECTED', selectedFreeDivisionIdSnapshot: DIVISION_IDS[0], deadline: activated.deadline });
+    expect(await prisma.billingAuditLog.count({ where: { action: 'BILLING_MIGRATION_FREE_DIVISION_SELECTED', targetId: activated.id } })).toBe(2);
+    await expect(selectMigrationFreeDivision({
+      userId: USER_ID, divisionIdSnapshot: 'not-captured', requestId: `${PREFIX}-select-outside-inventory`,
+    })).rejects.toMatchObject({ code: 'BILLING_MIGRATION_DIVISION_INVALID' });
+  }, 30_000);
+
+  test('rejects overdue choices and a late pause, but allows an eligible pause without extending the deadline', async () => {
+    const { account, migration } = await setupPreparedMigration('overdue-choice');
+    const [{ now }] = await prisma.$queryRaw<Array<{ now: Date }>>`SELECT NOW() AS now`;
+    const deadline = new Date(now.getTime() - 86_400_000);
+    const activatedAt = new Date(deadline.getTime() - 30 * 86_400_000);
+    await prisma.billingMigrationAccess.update({ where: { id: migration.id }, data: {
+      status: 'SELECTION_REQUIRED', startedAt: activatedAt, activatedAt, deadline,
+    } });
+    const select = () => selectMigrationFreeDivision({ userId: USER_ID, divisionIdSnapshot: DIVISION_IDS[1], requestId: `${PREFIX}-overdue` });
+    await expect(select()).rejects.toMatchObject({ code: 'BILLING_MIGRATION_SELECTION_UNAVAILABLE' });
+    const pause = await prisma.billingOperationalPause.create({ data: {
+      id: `${PREFIX}-late-choice-pause`, environment: 'PREVIEW', startedAt: now, startedByAdminId: `${PREFIX}-admin`, reason: 'Late integration pause',
+    } });
+    await expect(select()).rejects.toMatchObject({ code: 'BILLING_MIGRATION_SELECTION_UNAVAILABLE' });
+    await prisma.billingOperationalPause.update({ where: { id: pause.id }, data: { endedAt: new Date(now.getTime() + 1), endedByAdminId: `${PREFIX}-admin` } });
+    await prisma.billingOperationalPause.create({ data: {
+      id: `${PREFIX}-eligible-choice-pause`, environment: 'PREVIEW', startedAt: new Date(deadline.getTime() - 1_000), startedByAdminId: `${PREFIX}-admin`, reason: 'Eligible integration pause',
+    } });
+    await expect(select()).resolves.toMatchObject({ status: 'SELECTED', deadline });
+    expect(await prisma.freeManagementGrant.count({ where: { billingAccountId: account.id } })).toBe(0);
   }, 30_000);
 
   test('replays an activated migration while operational billing is paused', async () => {
@@ -321,7 +406,7 @@ describe('billing migration lifecycle', () => {
       .resolves.toMatchObject({ deadline: new Date(now.getTime() - 60_000) });
   }, 30_000);
 
-  test('blocks league and division creation for every active migration state', async () => {
+  test('allows league and division creation for historical migration states within the general maximum', async () => {
     const { account, migration } = await setupPreparedMigration();
     await activateMigrationFixture({
       billingAccountId: account.id, reason: 'Approve creation blocking integration migration',
@@ -338,15 +423,15 @@ describe('billing migration lifecycle', () => {
         await prisma.billingMigrationAccess.update({ where: { id: migration.id }, data: { status } });
       }
       await expect(ligaService.create({
-        nombre: `Blocked ${status}`, descripcion: 'Must not be created', ubicacionId: `${PREFIX}-location`,
-      }, actor)).rejects.toMatchObject({ code: 'BILLING_MIGRATION_CREATION_BLOCKED' });
+        nombre: `Allowed ${status}`, descripcion: 'General access', ubicacionId: `${PREFIX}-location`,
+      }, actor)).resolves.toMatchObject({ nombre: `Allowed ${status}` });
       await expect(divisionService.create({
-        nombre: `Blocked ${status}`, maxEquipos: 8, ligaId: `${PREFIX}-league`,
+        nombre: `Allowed ${status}`, maxEquipos: 8, ligaId: `${PREFIX}-league`, estadoLigaId: `${PREFIX}-status`,
         categoriaId: `${PREFIX}-category`, tipoId: `${PREFIX}-type`, tipoCompetenciaId: `${PREFIX}-competition`,
-      }, actor)).rejects.toMatchObject({ code: 'BILLING_MIGRATION_CREATION_BLOCKED' });
+      }, actor)).resolves.toMatchObject({ nombre: `Allowed ${status}` });
     }
-    await expect(prisma.liga.count({ where: { userId: USER_ID } })).resolves.toBe(1);
-    await expect(prisma.division.count({ where: { liga: { userId: USER_ID } } })).resolves.toBe(2);
+    await expect(prisma.liga.count({ where: { userId: USER_ID } })).resolves.toBe(4);
+    await expect(prisma.division.count({ where: { liga: { userId: USER_ID } } })).resolves.toBe(5);
   }, 30_000);
 
   test('marks a migration purchased, preserves PAID precedence and expires without a free grant', async () => {
@@ -357,6 +442,11 @@ describe('billing migration lifecycle', () => {
     });
     await createActivePaidPeriod(account.id);
     await prisma.$transaction((tx) => markMigrationPurchasedInTransaction(tx, account.id, `${PREFIX}-purchase`));
+    const paidBeforeChoice = await prisma.billingPeriod.findFirstOrThrow({ where: { billingAccountId: account.id }, include: { assignments: true } });
+    for (const divisionIdSnapshot of DIVISION_IDS) {
+      await selectMigrationFreeDivision({ userId: USER_ID, divisionIdSnapshot, requestId: `${PREFIX}-paid-choice-${divisionIdSnapshot}` });
+    }
+    expect(await prisma.billingPeriod.findFirstOrThrow({ where: { billingAccountId: account.id }, include: { assignments: true } })).toEqual(paidBeforeChoice);
     await expect(prisma.billingMigrationAccess.findUniqueOrThrow({ where: { billingAccountId: account.id } }))
       .resolves.toMatchObject({ status: 'PURCHASED' });
     const [assigned, unassigned] = await prisma.$transaction(async (tx) => Promise.all([
@@ -423,6 +513,9 @@ describe('billing migration lifecycle', () => {
       userId: USER_ID, divisionIdSnapshot: DIVISION_IDS[1], requestId: `${PREFIX}-select-before-delete`,
     });
     await prisma.division.delete({ where: { id: DIVISION_IDS[1] } });
+    await expect(selectMigrationFreeDivision({
+      userId: USER_ID, divisionIdSnapshot: DIVISION_IDS[1], requestId: `${PREFIX}-select-deleted`,
+    })).rejects.toMatchObject({ code: 'BILLING_MIGRATION_DIVISION_INVALID' });
     const selected = await prisma.billingMigrationAccess.findUniqueOrThrow({ where: { billingAccountId: account.id } });
     await expect(prisma.$transaction((tx) => applyExpiredBillingMigrationInTransaction(tx, {
       migrationId: selected.id, now: new Date(selected.deadline!.getTime() + 1),

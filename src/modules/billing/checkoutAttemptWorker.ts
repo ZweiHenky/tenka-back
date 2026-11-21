@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { prisma } from '../../config/database';
 import { env } from '../../config/env';
 import { logger } from '../../config/logger';
@@ -66,12 +66,15 @@ async function rescheduleAttempt(
   workerId: string,
   errorCode: string | null,
   client: PrismaClient,
+  options: { processingContention?: boolean; providerNotBefore?: Date | null } = {},
 ): Promise<void> {
+  const retrySeconds = options.processingContention ? 15 : RETRY_MINUTES * 60;
+  const providerNotBefore = options.processingContention ? null : options.providerNotBefore ?? null;
   await client.$transaction(async (tx) => {
     await configureRawQuerySchema(tx);
     await tx.$executeRaw`
       UPDATE billing_checkout_attempts
-      SET "nextVerificationAt" = NOW() + (${RETRY_MINUTES} * INTERVAL '1 minute'),
+      SET "nextVerificationAt" = GREATEST(NOW() + (${retrySeconds} * INTERVAL '1 second'), COALESCE(${providerNotBefore}, NOW())),
           "leaseUntil" = NULL, "lockedBy" = NULL, "lastErrorCode" = ${errorCode},
           "version" = "version" + 1, "updatedAt" = NOW()
       WHERE "id" = ${attempt.id} AND "lockedBy" = ${workerId}
@@ -87,10 +90,11 @@ async function rescheduleAttempt(
 async function closeAttemptWithoutEvidence(
   attempt: ClaimedAttempt,
   workerId: string,
-  expectedStatus: 'CANCEL_REPORTED' | 'PREPARED',
+  expectedStatus: 'CANCEL_REPORTED' | 'PREPARED' | 'VERIFICATION_PENDING',
   terminalStatus: 'CANCELED' | 'ABANDONED',
   client: PrismaClient,
 ): Promise<boolean> {
+  if (expectedStatus === 'VERIFICATION_PENDING' && attempt.purpose !== 'PRODUCT_CHANGE_FINAL_STEP') return false;
   return client.$transaction(async (tx) => {
     await configureRawQuerySchema(tx);
     await acquireBillingAccountLock(tx, attempt.billingAccountId);
@@ -100,9 +104,54 @@ async function closeAttemptWithoutEvidence(
         id: true, status: true, version: true, lockedBy: true,
         logicalProductIdSnapshot: true, billingIntervalSnapshot: true,
         targetCapacitySnapshot: true, storeProductIdSnapshot: true, basePlanIdSnapshot: true,
+        sdkOutcomeAt: true,
       },
     });
     if (!current || current.status !== expectedStatus || current.lockedBy !== workerId) return false;
+    let expiredOperation: { id: string; version: number } | null = null;
+    let closureTime: Date | null = null;
+    if (expectedStatus === 'VERIFICATION_PENDING') {
+      if (!attempt.changeOperationId) return false;
+      const [{ now, settlementBefore }] = await tx.$queryRaw<Array<{ now: Date; settlementBefore: Date }>>`
+        SELECT NOW() AS now, NOW() - INTERVAL '1 hour' AS "settlementBefore"
+      `;
+      if (attempt.startedAt > settlementBefore) return false;
+      if (!current.sdkOutcomeAt || current.sdkOutcomeAt > settlementBefore) return false;
+      const finalVerification = await tx.billingVerification.findUnique({
+        where: { checkoutAttemptId: attempt.id }, select: { status: true },
+      });
+      if (finalVerification?.status !== 'PENDING') return false;
+      const operation = await tx.billingChangeOperation.findFirst({
+        where: { id: attempt.changeOperationId, billingAccountId: attempt.billingAccountId, status: 'SECOND_STEP_PENDING' },
+        select: {
+          id: true, version: true, intermediateVariant: true,
+          firstVerification: { select: { status: true, providerSubscriptionChainId: true } },
+        },
+      });
+      if (!operation?.firstVerification || operation.firstVerification.status !== 'VERIFIED'
+        || !operation.firstVerification.providerSubscriptionChainId) return false;
+      const reconciliation = await tx.billingRevenueCatReconciliation.findUnique({
+        where: { billingAccountId: attempt.billingAccountId }, select: { lastSucceededAt: true, lastErrorCode: true },
+      });
+      if (!reconciliation?.lastSucceededAt || reconciliation.lastSucceededAt < attempt.lastVerificationAt
+        || reconciliation.lastErrorCode) return false;
+      const variant = operation.intermediateVariant;
+      const source = await tx.billingProviderSubscription.findFirst({
+        where: {
+          providerSubscriptionChainId: operation.firstVerification.providerSubscriptionChainId,
+          chain: { billingAccountId: attempt.billingAccountId, store: 'GOOGLE' },
+          store: 'GOOGLE', storeEnvironment: env.APP_ENV === 'production' ? 'PRODUCTION' : 'SANDBOX',
+          ownershipType: 'PURCHASED', canonicalEvidenceReference: { not: null },
+          providerStatus: 'EXPIRED', entitlementActive: false,
+          providerAccessEndsAt: { lte: settlementBefore },
+          currentLogicalProductId: variant.logicalProductId, currentStoreProductId: variant.storeProductId,
+          currentBasePlanId: variant.basePlanId, currentBillingInterval: variant.billingInterval, currentCapacity: variant.capacity,
+        }, select: { id: true },
+      });
+      if (!source) return false;
+      expiredOperation = operation;
+      closureTime = now;
+    }
     const storeEnvironment = env.APP_ENV === 'production' ? 'PRODUCTION' : 'SANDBOX';
     const exactProduct = {
       logicalProductId: current.logicalProductIdSnapshot,
@@ -136,6 +185,14 @@ async function closeAttemptWithoutEvidence(
       select: { id: true },
     });
     if (evidence) return false;
+    if (expiredOperation && await tx.billingProviderSubscription.findFirst({
+      where: {
+        chain: { billingAccountId: attempt.billingAccountId, store: 'GOOGLE' }, storeEnvironment,
+        pendingLogicalProductId: current.logicalProductIdSnapshot, pendingStoreProductId: current.storeProductIdSnapshot,
+        pendingBasePlanId: current.basePlanIdSnapshot, pendingBillingInterval: current.billingIntervalSnapshot,
+        pendingCapacity: current.targetCapacitySnapshot,
+      }, select: { id: true },
+    })) return false;
     const [transactionEvidence, providerPeriodEvidence, historicalEvidence] = await Promise.all([
       tx.billingTransaction.findFirst({
         where: {
@@ -168,7 +225,7 @@ async function closeAttemptWithoutEvidence(
       }),
     ]);
     if (transactionEvidence || providerPeriodEvidence || historicalEvidence) return false;
-    const [{ now }] = await tx.$queryRaw<Array<{ now: Date }>>`SELECT NOW() AS now`;
+    const now = closureTime ?? (await tx.$queryRaw<Array<{ now: Date }>>`SELECT NOW() AS now`)[0].now;
     let selectionVersion: number | null = null;
     if (attempt.purpose === 'INITIAL_PURCHASE') {
       if (!attempt.purchaseSelectionId) return false;
@@ -197,6 +254,34 @@ async function closeAttemptWithoutEvidence(
         leaseUntil: null, lockedBy: null, lastErrorCode: null, version: { increment: 1 },
       },
     });
+    if (expiredOperation) {
+      const reason = 'canonical_final_absent_source_expired';
+      const verification = await tx.billingVerification.findUnique({
+        where: { checkoutAttemptId: attempt.id }, select: { id: true, status: true },
+      });
+      if (verification?.status === 'PENDING') {
+        await tx.billingVerification.update({
+          where: { id: verification.id }, data: { status: 'REJECTED', lastAttemptAt: now, lastErrorCode: reason },
+        });
+        await tx.billingAuditLog.create({ data: {
+          action: 'BILLING_VERIFICATION_COMPLETED', actorType: 'SYSTEM', actorUserIdSnapshot: 'billing-checkout-worker',
+          targetType: 'BillingVerification', targetId: verification.id, requestId: randomUUID(),
+          metadataRedacted: { resultingStatus: 'REJECTED', reason },
+        } });
+      }
+      await tx.billingChangeOperation.update({
+        where: { id: expiredOperation.id }, data: {
+          status: 'ABANDONED', abandonIdempotencyKey: `expired-final:${attempt.id}`,
+          abandonRequestFingerprint: createHash('sha256').update(`expired-final:${attempt.id}`).digest('hex'),
+          lastErrorCode: reason, version: { increment: 1 },
+        },
+      });
+      await tx.billingAuditLog.create({ data: {
+        action: 'BILLING_CHANGE_OPERATION_ABANDONED', actorType: 'SYSTEM', actorUserIdSnapshot: 'billing-checkout-worker',
+        targetType: 'BillingChangeOperation', targetId: expiredOperation.id, requestId: randomUUID(),
+        metadataRedacted: { reason, resultingStatus: 'ABANDONED', purpose: attempt.purpose },
+      } });
+    }
     await tx.billingAuditLog.create({
       data: {
         action: 'BILLING_CHECKOUT_ATTEMPT_COMPLETED', actorType: 'SYSTEM',
@@ -218,6 +303,10 @@ function confirmCancellation(attempt: ClaimedAttempt, workerId: string, client: 
 
 function abandonPreparedAttempt(attempt: ClaimedAttempt, workerId: string, client: PrismaClient) {
   return closeAttemptWithoutEvidence(attempt, workerId, 'PREPARED', 'ABANDONED', client);
+}
+
+function closeExpiredAmbiguousFinalStep(attempt: ClaimedAttempt, workerId: string, client: PrismaClient) {
+  return closeAttemptWithoutEvidence(attempt, workerId, 'VERIFICATION_PENDING', 'ABANDONED', client);
 }
 
 async function closeCanonicalOwnershipConflict(
@@ -349,11 +438,18 @@ export async function processCheckoutAttempts(
       if (reconciliation.kind === 'SUCCESS' && attempt.status === 'PREPARED'
         && unresolvedForMs >= 60 * 60_000
         && await abandonPreparedAttempt(attempt, workerId, client)) continue;
+      if (reconciliation.kind === 'SUCCESS' && reconciliation.result.issues.length === 0
+        && attempt.status === 'VERIFICATION_PENDING' && attempt.purpose === 'PRODUCT_CHANGE_FINAL_STEP'
+        && await closeExpiredAmbiguousFinalStep(attempt, workerId, client)) continue;
       await rescheduleAttempt(
         attempt,
         workerId,
         reconciliation.kind === 'SUCCESS' ? null : reconciliation.kind.toLowerCase(),
         client,
+        {
+          processingContention: attempt.status === 'CANCEL_REPORTED' && reconciliation.kind === 'BUSY' && reconciliation.reason === 'PROCESSING',
+          providerNotBefore: 'nextDueAt' in reconciliation ? reconciliation.nextDueAt : null,
+        },
       );
       if (unresolvedForMs >= 60 * 60_000) {
         Sentry.captureMessage('Billing checkout verification remains unresolved', {
@@ -373,5 +469,5 @@ export async function processCheckoutAttempts(
 }
 
 export const checkoutAttemptWorkerInternals = {
-  claimAttempt, confirmCancellation, abandonPreparedAttempt, closeCanonicalOwnershipConflict, nextDueAt,
+  claimAttempt, confirmCancellation, abandonPreparedAttempt, closeCanonicalOwnershipConflict, closeExpiredAmbiguousFinalStep, nextDueAt,
 };

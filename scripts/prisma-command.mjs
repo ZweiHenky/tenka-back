@@ -8,10 +8,10 @@ const [action, target, ...options] = process.argv.slice(2)
 try {
   const command = resolvePrismaCommand(action, target, process.env, options)
   if (options.includes('--dry-run')) {
-    if (action !== 'migrate-deploy' || target !== 'production') {
-      throw new Error('--dry-run is only supported for production migration validation')
+    if (action !== 'migrate-deploy' || !['development', 'production'].includes(target)) {
+      throw new Error('--dry-run is only supported for development or production migration validation')
     }
-    console.log('Production migration guard validated. No database connection was opened.')
+    console.log(`${target === 'production' ? 'Production' : 'Development'} migration guard validated. No database connection was opened.`)
     process.exit(0)
   }
   const childEnv = { ...process.env }

@@ -14,6 +14,8 @@ export const billingChangeConfirmBodySchema = z.object({
   targetVariantId: z.string().trim().min(1).max(255),
   expectedSourceVariantId: z.string().trim().min(1).max(255),
   previewFingerprint: z.string().regex(/^[0-9a-f]{64}$/),
+  renewalDivisionIds: z.array(z.string().trim().min(1).max(255)).max(15)
+    .refine((ids) => new Set(ids).size === ids.length, 'No repitas divisiones').optional(),
 }).strict();
 
 export const billingChangeFinalStepConfirmBodySchema = z.object({

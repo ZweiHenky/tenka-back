@@ -10,6 +10,21 @@ const location = {
 };
 
 describe('validacion geografica de ubicaciones', () => {
+  it.each(['', '   ', null, undefined])('usa No disponible para datos administrativos ausentes: %s', (value) => {
+    for (const schema of [createSchema, findOrCreateSchema]) {
+      expect(schema.parse({ ...location, estado: value, municipio: value })).toMatchObject({
+        estado: 'No disponible', municipio: 'No disponible', lat: location.lat, lng: location.lng,
+      });
+    }
+  });
+
+  it('conserva los campos omitidos en una actualizacion parcial', () => {
+    const parsed = updateSchema.parse({ nombreCompleto: 'Otra direccion' });
+    expect(parsed).not.toHaveProperty('estado');
+    expect(parsed).not.toHaveProperty('municipio');
+    expect(updateSchema.parse({ municipio: ' ' })).toEqual({ municipio: 'No disponible' });
+  });
+
   it('acepta coordenadas validas en todos los flujos', () => {
     expect(createSchema.safeParse(location).success).toBe(true);
     expect(findOrCreateSchema.safeParse(location).success).toBe(true);

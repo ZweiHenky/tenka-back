@@ -1,7 +1,10 @@
+import { BILLING_CATALOG_POLICIES } from './billing-catalog-policy.mjs'
+
 export const PRISMA_COMMAND_AUTH = 'tenka-prisma-wrapper-v1'
 export const DEVELOPMENT_SCRIPT_AUTH = 'tenka-development-script-v1'
 export const PRODUCTION_BILLING_SCRIPT_AUTH = 'tenka-production-billing-script-v1'
 export const BILLING_CATALOG_PROMOTION_SCRIPT_AUTH = 'tenka-billing-catalog-promotion-script-v1'
+export const PREVIEW_FREE_GRANT_REPAIR_SCRIPT_AUTH = 'tenka-preview-free-grant-repair-script-v1'
 export const APPROVED_BILLING_CATALOG_VERSION = '2026-09-mx-v1'
 export const APPROVED_BILLING_CATALOG_SHA256 = '9bb80fc393409a4536c3ec171f47a663127fc50ce7c5b383d663b29f46fb751c'
 export const SAFE_PRISMA_URL = 'postgresql://guard:guard@127.0.0.1:5432/prisma_guard'
@@ -99,8 +102,14 @@ export function resolveBillingCatalogPromotion(action, target, options, env = pr
   if (!['preview', 'production'].includes(target)) {
     throw new Error('Unsupported billing catalog promotion target')
   }
-  const manifest = `--manifest=${APPROVED_BILLING_CATALOG_VERSION}`
-  const digest = `--manifest-sha256=${APPROVED_BILLING_CATALOG_SHA256}`
+  const manifestOptions = options.filter((option) => option.startsWith('--manifest='))
+  if (manifestOptions.length !== 1) throw new Error('Billing catalog promotion requires exactly one --manifest option')
+  const manifestVersion = manifestOptions[0].slice('--manifest='.length)
+  const policy = Object.hasOwn(BILLING_CATALOG_POLICIES, manifestVersion) ? BILLING_CATALOG_POLICIES[manifestVersion] : null
+  if (!policy) throw new Error('Billing catalog promotion received an unsupported option')
+  if (!policy.targets.includes(target)) throw new Error('This billing catalog manifest is preview-only')
+  const manifest = `--manifest=${manifestVersion}`
+  const digest = `--manifest-sha256=${policy.sha256}`
   const actionConfirmation = `--confirm=billing-catalog-${target}-${action}`
   const productionConfirmations = target === 'production'
     ? ['--confirm=production', '--confirm-snapshot'] : []
@@ -135,6 +144,49 @@ export function resolveBillingCatalogPromotion(action, target, options, env = pr
   }
   return {
     childArgs: [action, target, ...required],
+    databaseUrl: runtime.href,
+    directDatabaseUrl: direct.href,
+    dryRun: options.includes('--dry-run'),
+    manifestVersion,
+    pricingEvidence: policy.pricingEvidence,
+  }
+}
+
+export function resolvePreviewFreeGrantRepair(options, env = process.env) {
+  const accountPrefix = '--billing-account-id='
+  const confirmation = '--confirm=preview-post-expiration-free-grant-repair'
+  const accountOptions = options.filter((option) => option.startsWith(accountPrefix))
+  const allowed = new Set([confirmation, '--dry-run'])
+  if (options.some((option) => !allowed.has(option) && !option.startsWith(accountPrefix))) {
+    throw new Error('Preview free grant repair received an unsupported option')
+  }
+  if (accountOptions.length !== 1) {
+    throw new Error('Preview free grant repair requires exactly one billing account')
+  }
+  if (options.filter((option) => option === confirmation).length !== 1) {
+    throw new Error(`Preview free grant repair requires exactly one ${confirmation}`)
+  }
+  if (options.filter((option) => option === '--dry-run').length > 1) {
+    throw new Error('Preview free grant repair received duplicate --dry-run options')
+  }
+  const billingAccountId = accountOptions[0].slice(accountPrefix.length)
+  if (!/^billing_[A-Za-z0-9_-]{8,100}$/.test(billingAccountId)) {
+    throw new Error('Preview free grant repair requires a valid canonical billing account ID')
+  }
+
+  assertEnvironment(env, 'preview')
+  assertRailwayPreview(env)
+  const runtime = assertNoSchemaOverride('DATABASE_URL', env.DATABASE_URL)
+  const direct = assertNoSchemaOverride('DIRECT_DATABASE_URL', env.DIRECT_DATABASE_URL)
+  if (direct.hostname.toLowerCase().includes('-pooler.')) {
+    throw new Error('DIRECT_DATABASE_URL must use a direct connection, not a pooled Neon endpoint')
+  }
+  if (databaseIdentity(runtime) !== databaseIdentity(direct)) {
+    throw new Error('DATABASE_URL and DIRECT_DATABASE_URL must target the same database')
+  }
+  return {
+    billingAccountId,
+    childArgs: [accountOptions[0], confirmation],
     databaseUrl: runtime.href,
     directDatabaseUrl: direct.href,
     dryRun: options.includes('--dry-run'),
@@ -273,6 +325,23 @@ export function resolvePrismaCommand(action, target, env = process.env, options 
     }
   }
   if (action === 'migrate-deploy') {
+    if (target === 'development') {
+      const confirmation = '--confirm=development-migration-deploy'
+      if (options.filter((option) => option === confirmation).length !== 1) {
+        throw new Error(`Development migration deploy requires exactly one ${confirmation}`)
+      }
+      if (options.some((option) => option !== confirmation && option !== '--dry-run')
+        || options.filter((option) => option === '--dry-run').length > 1) {
+        throw new Error('Development migration deploy received an unsupported option')
+      }
+      const databaseUrl = resolveTargetUrl(target, env)
+      assertNoSchemaOverride('DEV_DATABASE_URL', env.DEV_DATABASE_URL)
+      assertNoSchemaOverride('DEV_DIRECT_DATABASE_URL', databaseUrl)
+      if (env.RAILWAY_ENVIRONMENT_NAME || env.RAILWAY_PROJECT_ID || env.RAILWAY_SERVICE_ID) {
+        throw new Error('Development migration deploy is local-only and cannot run in Railway')
+      }
+      return { args: ['migrate', 'deploy'], databaseUrl }
+    }
     if (target === 'production') {
       assertRailwayProduction(env)
       assertProductionMigrationApproval(env, options)

@@ -10,6 +10,8 @@ import type {
   BillingStoreName,
 } from './types';
 import { resolvePurchasesEnabled } from './operationalControlService';
+import { assertCatalogEnvironment, GOOGLE_THREE_PREVIEW_OFFERING, GOOGLE_THREE_QUARTERLY_PREVIEW_VERSION } from './catalogVersions';
+import { MX_2026_09_V1_CATALOG_MANIFEST } from './manifests/mx-2026-09-v1';
 
 const CAPACITIES = Array.from({ length: 14 }, (_, index) => index + 2);
 const STORES: BillingStoreName[] = ['APPLE', 'GOOGLE'];
@@ -33,7 +35,7 @@ function matrixKey(product: BillingCatalogProductInput): string {
   return `${product.capacity}:${product.billingInterval}:${product.store}`;
 }
 
-export function validateCatalogProducts(products: ReadonlyArray<BillingCatalogProductInput>): void {
+export function validateCatalogProducts(products: ReadonlyArray<BillingCatalogProductInput>, version?: string): void {
   if (products.length !== BILLING_CATALOG_PHYSICAL_PRODUCT_COUNT || products.some((product) => !product.active)) {
     throw new ValidationError(`La release debe contener exactamente ${BILLING_CATALOG_PHYSICAL_PRODUCT_COUNT} variantes físicas activas`);
   }
@@ -44,8 +46,11 @@ export function validateCatalogProducts(products: ReadonlyArray<BillingCatalogPr
     if (!CAPACITIES.includes(product.capacity) || !interval || !STORES.includes(product.store)) {
       throw new ValidationError('La release contiene una combinación de capacidad, periodicidad o tienda desconocida');
     }
+    const pilotGoogleThree = version === GOOGLE_THREE_QUARTERLY_PREVIEW_VERSION
+      && product.store === 'GOOGLE' && product.capacity === 3 && product.billingInterval === 'QUARTERLY';
+    const expectedOffering = pilotGoogleThree ? GOOGLE_THREE_PREVIEW_OFFERING : `capacity_${product.capacity}`;
     if (product.logicalProductId !== `tenka_capacity_${product.capacity}`
-      || product.revenueCatOfferingId !== `capacity_${product.capacity}`
+      || product.revenueCatOfferingId !== expectedOffering
       || product.revenueCatPackageId !== interval.packageId
       || product.intervalMonths !== interval.months) {
       throw new ValidationError('La release contiene un mapeo lógico inconsistente');
@@ -56,7 +61,8 @@ export function validateCatalogProducts(products: ReadonlyArray<BillingCatalogPr
     }
     const expectedStoreProductId = product.store === 'APPLE'
       ? `studio.tenka.capacity${product.capacity}.${interval.appleProductSuffix}.v1`
-      : product.logicalProductId;
+      : pilotGoogleThree && product.billingInterval === 'QUARTERLY'
+        ? 'tenka_capacity_3_quarterly' : product.logicalProductId;
     const expectedRevenueCatProductIdentifier = product.store === 'APPLE'
       ? expectedStoreProductId
       : `${expectedStoreProductId}:${interval.googleBasePlanId}`;
@@ -101,16 +107,17 @@ export async function activateCatalogRelease(releaseId: string, client: PrismaCl
       include: { products: true },
     });
     if (!release) throw new NotFoundError('Release de catálogo');
+    assertCatalogEnvironment(release.version, release.environment);
     if (release.status === 'ACTIVE') {
       if (!release.approvedAt || !release.activatedAt) {
         throw new ValidationError('La release ACTIVE tiene fechas de control inconsistentes');
       }
-      validateCatalogProducts(release.products);
+      validateCatalogProducts(release.products, release.version);
       return;
     }
     if (release.status !== 'DRAFT') throw new ValidationError('Solo una release DRAFT puede activarse');
     if (!release.approvedAt) throw new ValidationError('La release debe estar aprobada antes de activarse');
-    validateCatalogProducts(release.products);
+    validateCatalogProducts(release.products, release.version);
 
     await tx.billingCatalogRelease.updateMany({
       where: { environment: release.environment, status: 'ACTIVE' },
@@ -155,7 +162,8 @@ export async function getActiveBillingCatalog(
 
   if (!release) return { available: false, environment, release: null, purchasesEnabled: false };
   try {
-    validateCatalogProducts(release.products);
+    assertCatalogEnvironment(release.version, environment);
+    validateCatalogProducts(release.products, release.version);
   } catch (error) {
     throw new AppError(503, 'El catálogo de billing activo no es válido', 'BILLING_CATALOG_INVALID', {
       releaseId: release.id,
@@ -169,4 +177,20 @@ export async function getActiveBillingCatalog(
     release: { id: release.id, version: release.version, products: release.products },
     purchasesEnabled: await resolvePurchasesEnabled(environment, true, client),
   };
+}
+
+// Read-only recognition of approved historical purchases, never new checkout
+// options. In particular legacy tenka_capacity_3:quarterly remains known after
+// the pilot replaces that purchasable matrix cell with the separate product.
+export function billingReconciliationProducts(catalog: BillingCatalogDto): BillingCatalogProductInput[] {
+  if (!catalog.release) return [];
+  const products = [...catalog.release.products];
+  if (catalog.release.version !== GOOGLE_THREE_QUARTERLY_PREVIEW_VERSION) return products;
+  assertCatalogEnvironment(catalog.release.version, catalog.environment);
+  const keys = new Set(products.map((product) => `${product.store}:${product.revenueCatProductIdentifier}`));
+  for (const product of MX_2026_09_V1_CATALOG_MANIFEST.products) {
+    const key = `${product.store}:${product.revenueCatProductIdentifier}`;
+    if (!keys.has(key)) products.push({ ...product });
+  }
+  return products;
 }

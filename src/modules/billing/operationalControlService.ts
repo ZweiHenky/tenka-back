@@ -5,6 +5,7 @@ import { logger } from '../../config/logger';
 import { Prisma, type BillingEnvironment, type BillingOperationalMode, type PrismaClient } from '../../generated/prisma/client';
 import { AppError, ConflictError } from '../../utils/errors';
 import { configureRawQuerySchema } from '../../utils/rawDatabaseSchema';
+import { CAPACITY_BILLING_ENABLED } from '../../utils/managementLimits';
 import { assertDevelopmentScriptContext } from '../../utils/developmentDatabase';
 import type { BillingOperationalControlInput } from './operationalControlValidator';
 import { signalBackgroundJob } from '../../workers/jobSignals';
@@ -293,6 +294,8 @@ export async function resolvePurchasesEnabled(
   catalogAvailable: boolean,
   client: Pick<PrismaClient, 'billingOperationalControl'> = prisma,
 ): Promise<boolean> {
+  // The capacity catalog is historical. The ad-free catalog has not launched yet.
+  if (!CAPACITY_BILLING_ENABLED) return false;
   if (!env.BILLING_PURCHASES_ENABLED
     || !env.BILLING_REVENUECAT_ENABLED
     || !env.BILLING_EFFECTIVE_ACCESS_MATERIALIZATION_ENABLED

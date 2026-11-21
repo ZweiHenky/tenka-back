@@ -5,8 +5,8 @@ import {
   createBillingCatalogPromotionPrismaClient,
 } from '../src/utils/catalogPromotionDatabase';
 
-const VERSION = '2026-09-mx-v1';
-const MANIFEST_OPTION = `--manifest=${VERSION}`;
+const LEGACY_VERSION = '2026-09-mx-v1';
+const PILOT_VERSION = '2026-10-mx-google-3-quarterly-preview-v2';
 const HASH_OPTION = '--manifest-sha256=';
 
 function parseInvocation(args: string[]) {
@@ -20,14 +20,20 @@ function parseInvocation(args: string[]) {
   const productionConfirmations = typedTarget === 'production'
     ? ['--confirm=production', '--confirm-snapshot'] : [];
   const hashOptions = options.filter((option) => option.startsWith(HASH_OPTION));
-  const required = [MANIFEST_OPTION, confirmation, ...productionConfirmations];
+  const versions = options.filter((option) => option.startsWith('--manifest='));
+  if (versions.length !== 1) throw new Error('Invalid protected billing catalog manifest');
+  const version = versions[0].slice('--manifest='.length);
+  if (![LEGACY_VERSION, PILOT_VERSION].includes(version) || (version === PILOT_VERSION && typedTarget !== 'preview')) {
+    throw new Error('Invalid protected billing catalog target');
+  }
+  const required = [`--manifest=${version}`, confirmation, ...productionConfirmations];
   if (hashOptions.length !== 1 || required.some((option) => options.filter((value) => value === option).length !== 1)
     || options.length !== required.length + 1) {
     throw new Error('Invalid protected billing catalog promotion invocation');
   }
   const expectedHash = hashOptions[0].slice(HASH_OPTION.length);
   if (!/^[0-9a-f]{64}$/.test(expectedHash)) throw new Error('Approved billing catalog manifest hash mismatch');
-  return { action: typedAction, target: typedTarget, expectedHash };
+  return { action: typedAction, target: typedTarget, expectedHash, version };
 }
 
 async function main(): Promise<void> {
@@ -39,7 +45,9 @@ async function main(): Promise<void> {
     import('../src/modules/billing/catalogDraft'),
     import('../src/modules/billing/manifests/mx-2026-09-v1'),
   ]);
-  const manifest = manifestModule.MX_2026_09_V1_CATALOG_MANIFEST;
+  const manifest = invocation.version === PILOT_VERSION
+    ? (await import('../src/modules/billing/manifests/mx-2026-10-google-3-quarterly-preview-v2')).MX_2026_10_GOOGLE_3_QUARTERLY_PREVIEW_V2
+    : manifestModule.MX_2026_09_V1_CATALOG_MANIFEST;
   if (catalogDraft.catalogManifestSha256(manifest) !== invocation.expectedHash) {
     throw new Error('Approved billing catalog manifest hash mismatch');
   }
@@ -50,6 +58,13 @@ async function main(): Promise<void> {
       const result = await catalogDraft.loadCatalogManifestDraft(prisma, environment, manifest);
       console.log(`Billing catalog ${result.version} ready as DRAFT-compatible with ${result.productCount} products.`);
       return;
+    }
+
+    if (invocation.version === PILOT_VERSION) {
+      // A mapping-only pilot is activated only after remote products, entitlement
+      // and exact preview package associations have been verified (read-only).
+      const { inspectPreviewOffering } = await import('../src/modules/billing/previewOffering');
+      await inspectPreviewOffering();
     }
 
     const evidencePath = resolve(process.cwd(), 'docs/billing/pricing/2026-09-mx-v1.json');

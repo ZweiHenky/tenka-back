@@ -20,6 +20,8 @@ export const billingCheckoutOutcomeBodySchema = z.object({
     'OWNERSHIP_CONFLICT',
     'CONFIRMATION_AMBIGUOUS',
   ]),
+  nativeErrorCode: z.string().regex(/^[0-9]{1,3}$/).optional(),
+  nativeErrorReason: z.enum(['UNSUPPORTED_REPLACEMENT_MODE', 'SOURCE_PURCHASE_NOT_FOUND']).optional(),
 }).strict();
 
 export const billingSyncBodySchema = z.object({

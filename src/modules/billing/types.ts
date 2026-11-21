@@ -32,6 +32,7 @@ export interface AccountAccessPolicy {
 }
 
 export interface StoreSubscriptionManagementDto {
+  billingInterval?: BillingIntervalName | null;
   url: string;
   store: BillingStoreName;
   storeProductId: string | null;
@@ -60,6 +61,7 @@ export interface BillingChangeVariantDto {
 }
 
 export interface BillingActiveChangeOperationDto {
+  scheduledAt?: Date | null;
   id: string;
   status: BillingChangeOperationStatusName;
   version: number;
@@ -67,8 +69,8 @@ export interface BillingActiveChangeOperationDto {
   current: BillingChangeVariantDto;
   target: BillingChangeVariantDto;
   firstStep: BillingChangeVariantDto;
-  direction: 'UPGRADE';
-  timing: 'TWO_STEP';
+  direction: 'UPGRADE' | 'DOWNGRADE';
+  timing: 'TWO_STEP' | 'IMMEDIATE' | 'DEFERRED';
   requiresRenewalSelection: false;
   activeAttempt: {
     id: string;
@@ -92,7 +94,7 @@ export interface BillingStateDto {
   freeManagementGrant: FreeManagementGrantSummary | null;
   purchasesEnabled: boolean;
   subscriptionManagement: StoreSubscriptionManagementDto | null;
-  nextAction?: 'PURCHASE_FIRST_STEP' | 'WAIT_FOR_FIRST_VERIFICATION' | 'SCHEDULE_PERIOD_CHANGE' | 'WAIT_FOR_SCHEDULE_VERIFICATION' | null;
+  nextAction?: 'PURCHASE_FIRST_STEP' | 'WAIT_FOR_FIRST_VERIFICATION' | 'SCHEDULE_PERIOD_CHANGE' | 'WAIT_FOR_SCHEDULE_VERIFICATION' | 'WAIT_FOR_SCHEDULED_EFFECTIVE' | null;
   activeChangeOperation?: BillingActiveChangeOperationDto | null;
   migrationOverlayActive?: boolean;
   migrationDeadline?: Date | null;
@@ -122,6 +124,7 @@ export interface BillingCatalogProductInput {
 
 export interface BillingCatalogManifest {
   version: string;
+  pricingCatalogVersion?: string;
   entitlementId: string;
   territories: readonly string[];
   products: ReadonlyArray<BillingCatalogProductInput>;

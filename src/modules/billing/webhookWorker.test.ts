@@ -4,6 +4,7 @@ import { AppError } from '../../utils/errors';
 import { RevenueCatProviderError } from './revenueCatClient';
 import { BillingWebhookIdentityError } from './webhookIdentity';
 import { webhookWorkerInternals } from './webhookWorker';
+import { env } from '../../config/env';
 
 const payload = {
   apiVersion: '1.0',
@@ -38,6 +39,17 @@ function rawValues(executeRaw: ReturnType<typeof vi.fn>): unknown[] {
 }
 
 describe('billing webhook worker', () => {
+  it('accepts commercial Apple events only when ad-free verification is enabled', () => {
+    const previous = env.BILLING_AD_FREE_ENABLED;
+    try {
+      const appleEvent = { ...payload, event: { ...payload.event, store: 'APP_STORE' } };
+      env.BILLING_AD_FREE_ENABLED = false;
+      expect(() => webhookWorkerInternals.assertEventScope(appleEvent)).toThrow('unsupported_store');
+      env.BILLING_AD_FREE_ENABLED = true;
+      expect(webhookWorkerInternals.assertEventScope(appleEvent)).toBe('PROVIDER_RECONCILIATION');
+      expect(() => webhookWorkerInternals.assertEventScope({ ...appleEvent, event: { ...appleEvent.event, environment: 'PRODUCTION' } })).toThrow('environment_mismatch');
+    } finally { env.BILLING_AD_FREE_ENABLED = previous; }
+  });
   it('marks an event processed only after canonical reconciliation succeeds', async () => {
     const { client, job, updateMany } = setup();
     const resolveIdentity = vi.fn().mockResolvedValue('account-1');
@@ -93,10 +105,6 @@ describe('billing webhook worker', () => {
       ...payload,
       event: { ...payload.event, type: 'TEST', environment: 'PRODUCTION', store: 'APP_STORE' },
     })).toThrow('invalid_test_event');
-    expect(() => webhookWorkerInternals.assertEventScope({
-      ...payload,
-      event: { ...payload.event, type: 'RENEWAL', store: 'APP_STORE' },
-    })).toThrow('unsupported_store');
   });
 
   it('quarantines unresolved identities without consulting RevenueCat', async () => {

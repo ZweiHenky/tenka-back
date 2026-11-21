@@ -62,6 +62,22 @@ function cancellationTransaction(
 describe('checkout attempt worker', () => {
   beforeEach(() => vi.clearAllMocks());
 
+  it.each(['PROCESSING', 'PROVIDER_BACKOFF'] as const)('retries cancelled checkout quickly only for %s', async (reason) => {
+    const claimTx = { $queryRaw: vi.fn().mockResolvedValue([claimed]), billingVerification: { updateMany: vi.fn() } };
+    const rescheduleTx = { $executeRaw: vi.fn().mockResolvedValue(1), billingVerification: { updateMany: vi.fn() } };
+    const client = { $transaction: vi.fn().mockImplementationOnce((callback) => callback(claimTx))
+      .mockImplementationOnce((callback) => callback(rescheduleTx)),
+      billingCheckoutAttempt: { findUnique: vi.fn().mockResolvedValue({ status: 'CANCEL_REPORTED' }), findFirst: vi.fn().mockResolvedValue(null) },
+    } as never;
+    const providerDue = new Date(Date.now() + 60 * 60_000);
+    mocks.assertCanonicalBillingIdentity.mockResolvedValue(undefined);
+    mocks.reconcilePeriodicCandidateNow.mockResolvedValue({ kind: 'BUSY', reason, nextDueAt: providerDue });
+    await processCheckoutAttempts(1, client);
+    const values = rescheduleTx.$executeRaw.mock.calls[0].slice(1);
+    expect(values).toContain(reason === 'PROCESSING' ? 15 : 300);
+    expect(values).toContain(reason === 'PROCESSING' ? null : providerDue);
+  });
+
   it('reopens the selection only after canonical reconciliation finds no active evidence', async () => {
     const tx = cancellationTransaction();
     const client = { $transaction: vi.fn((callback) => callback(tx)) } as never;
@@ -239,4 +255,75 @@ describe('checkout attempt worker', () => {
       event: 'billing.checkout_verification_deferred', status: 'CANCEL_REPORTED',
     }), 'Billing checkout verification deferred');
   });
+
+  function expiredFinalTransaction() {
+    const tx = cancellationTransaction();
+    const now = new Date('2026-09-26T13:00:00Z');
+    tx.billingCheckoutAttempt.findUnique.mockResolvedValue({
+      id: 'attempt-1', status: 'VERIFICATION_PENDING', lockedBy: 'worker-1', version: 4,
+      logicalProductIdSnapshot: 'tenka_capacity_2', billingIntervalSnapshot: 'ANNUAL',
+      targetCapacitySnapshot: 2, storeProductIdSnapshot: 'tenka_capacity_2', basePlanIdSnapshot: 'annual',
+      sdkOutcomeAt: new Date('2026-09-26T10:01:00Z'),
+    } as never);
+    tx.$queryRaw.mockResolvedValue([{ now, settlementBefore: new Date('2026-09-26T12:00:00Z') }] as never);
+    tx.billingProviderSubscription.findFirst.mockResolvedValueOnce({ id: 'expired-source' });
+    return {
+      ...tx,
+      billingChangeOperation: {
+        findFirst: vi.fn().mockResolvedValue({ id: 'operation-1', version: 5,
+          firstVerification: { status: 'VERIFIED', providerSubscriptionChainId: 'source-chain' },
+          intermediateVariant: { logicalProductId: 'tenka_capacity_2', storeProductId: 'tenka_capacity_2',
+            basePlanId: 'monthly', capacity: 2, billingInterval: 'MONTHLY' },
+        }), update: vi.fn(),
+      },
+      billingRevenueCatReconciliation: {
+        findUnique: vi.fn().mockResolvedValue({ lastSucceededAt: now, lastErrorCode: null }),
+      },
+      billingVerification: {
+        findUnique: vi.fn().mockResolvedValue({ id: 'verification-1', status: 'PENDING' }), update: vi.fn(),
+      },
+    };
+  }
+  const finalAttempt = { ...claimed, purpose: 'PRODUCT_CHANGE_FINAL_STEP' as const,
+    purchaseSelectionId: null, changeOperationId: 'operation-1', status: 'VERIFICATION_PENDING' as const,
+  };
+
+  it('closes an expired ambiguous final step without changing the verified first step', async () => {
+    const tx = expiredFinalTransaction();
+    const client = { $transaction: vi.fn((callback) => callback(tx)) } as never;
+    await expect(checkoutAttemptWorkerInternals.closeExpiredAmbiguousFinalStep(finalAttempt, 'worker-1', client)).resolves.toBe(true);
+    expect(tx.billingVerification.update).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ status: 'REJECTED', lastErrorCode: 'canonical_final_absent_source_expired' }),
+    }));
+    expect(tx.billingCheckoutAttempt.update).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ status: 'ABANDONED', nextVerificationAt: null }),
+    }));
+    expect(tx.billingChangeOperation.update).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ status: 'ABANDONED', abandonIdempotencyKey: 'expired-final:attempt-1' }),
+    }));
+    expect(tx.billingPurchaseSelection.update).not.toHaveBeenCalled();
+  });
+
+  it.each(['active-source', 'target-transaction', 'pending-target', 'stale-reconciliation', 'settling', 'lease-lost', 'verification-completed'])(
+    'keeps an ambiguous final attempt pending with %s', async (kind) => {
+      const tx = expiredFinalTransaction();
+      if (kind === 'active-source') tx.billingProviderSubscription.findFirst.mockReset().mockResolvedValue(null);
+      if (kind === 'target-transaction') tx.billingTransaction.findFirst.mockResolvedValue({ id: 'transaction' } as never);
+      if (kind === 'pending-target') tx.billingProviderSubscription.findFirst.mockResolvedValueOnce(null).mockResolvedValueOnce({ id: 'pending' });
+      if (kind === 'stale-reconciliation') tx.billingRevenueCatReconciliation.findUnique.mockResolvedValue({
+        lastSucceededAt: new Date('2026-09-26T09:00:00Z'), lastErrorCode: null,
+      });
+      if (kind === 'verification-completed') tx.billingVerification.findUnique.mockResolvedValue({ id: 'verification-1', status: 'VERIFIED' });
+      if (kind === 'lease-lost' || kind === 'settling') {
+        const current = await tx.billingCheckoutAttempt.findUnique();
+        tx.billingCheckoutAttempt.findUnique.mockResolvedValue({ ...current,
+          ...(kind === 'lease-lost' ? { lockedBy: 'other-worker' } : { sdkOutcomeAt: new Date('2026-09-26T12:30:00Z') }),
+        } as never);
+      }
+      const client = { $transaction: vi.fn((callback) => callback(tx)) } as never;
+      await expect(checkoutAttemptWorkerInternals.closeExpiredAmbiguousFinalStep(finalAttempt, 'worker-1', client)).resolves.toBe(false);
+      expect(tx.billingCheckoutAttempt.update).not.toHaveBeenCalled();
+      expect(tx.billingChangeOperation.update).not.toHaveBeenCalled();
+    },
+  );
 });

@@ -5,7 +5,8 @@ export type BillingChangeNextAction =
   | 'PURCHASE_FIRST_STEP'
   | 'WAIT_FOR_FIRST_VERIFICATION'
   | 'SCHEDULE_PERIOD_CHANGE'
-  | 'WAIT_FOR_SCHEDULE_VERIFICATION';
+  | 'WAIT_FOR_SCHEDULE_VERIFICATION'
+  | 'WAIT_FOR_SCHEDULED_EFFECTIVE';
 
 const TERMINAL_STATUSES: BillingChangeOperationStatus[] = ['COMPLETED', 'CANCELED', 'ABANDONED'];
 
@@ -43,8 +44,10 @@ export async function resolveBillingChangeOperationState(
       select: {
         id: true,
         status: true,
+        type: true,
         version: true,
         lastErrorCode: true,
+        scheduledAt: true,
         sourceVariant: {
           select: {
             id: true, logicalProductId: true, billingInterval: true,
@@ -75,7 +78,9 @@ export async function resolveBillingChangeOperationState(
       },
   });
   if (!operation) return { nextAction: null, activeChangeOperation: null };
-  const currentVariant = ['FIRST_VERIFIED', 'SECOND_STEP_PENDING', 'SCHEDULED'].includes(operation.status)
+  const single = operation.type === 'GOOGLE_CAPACITY_CHANGE';
+  const downgrade = operation.targetVariant.capacity < operation.sourceVariant.capacity;
+  const currentVariant = !single && ['FIRST_VERIFIED', 'SECOND_STEP_PENDING', 'SCHEDULED'].includes(operation.status)
     ? operation.intermediateVariant
     : operation.sourceVariant;
 
@@ -92,7 +97,7 @@ export async function resolveBillingChangeOperationState(
           : activeAttempt?.purpose === 'PRODUCT_CHANGE_FINAL_STEP'
           ? 'WAIT_FOR_SCHEDULE_VERIFICATION'
           : 'SCHEDULE_PERIOD_CHANGE'
-        : operation.status === 'SCHEDULED' ? 'WAIT_FOR_SCHEDULE_VERIFICATION' : null;
+        : operation.status === 'SCHEDULED' ? 'WAIT_FOR_SCHEDULED_EFFECTIVE' : null;
   return {
     nextAction,
     activeChangeOperation: {
@@ -100,11 +105,12 @@ export async function resolveBillingChangeOperationState(
       status: operation.status,
       version: operation.version,
       lastErrorCode: operation.lastErrorCode,
+      scheduledAt: operation.scheduledAt,
       current: variantDto(currentVariant),
       firstStep: variantDto(operation.intermediateVariant),
       target: variantDto(operation.targetVariant),
-      direction: 'UPGRADE',
-      timing: 'TWO_STEP',
+       direction: downgrade ? 'DOWNGRADE' : 'UPGRADE',
+       timing: single ? downgrade ? 'DEFERRED' : 'IMMEDIATE' : 'TWO_STEP',
       requiresRenewalSelection: false,
       activeAttempt: activeAttempt ? {
         id: activeAttempt.id, status: activeAttempt.status,

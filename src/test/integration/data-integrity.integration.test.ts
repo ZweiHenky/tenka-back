@@ -4,6 +4,8 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } fr
 import { PrismaClient } from '../../generated/prisma/client';
 import { prisma } from '../../config/database';
 import { divisionService } from '../../modules/division/service';
+import { premioService } from '../../modules/premio/service';
+import { lockDivisionPrizes } from '../../modules/premio/write';
 import { jornadaService } from '../../modules/jornada/service';
 import { ligaService } from '../../modules/liga/service';
 import { partidoService } from '../../modules/partido/service';
@@ -230,6 +232,54 @@ afterAll(async () => {
 });
 
 describe('transactional data integrity against PostgreSQL', () => {
+  test('division prizes replace atomically, preserve on omission, and enforce database limits', async () => {
+    const actor = { ...owner, rol: 'ADMINISTRADOR' as const };
+    const premios = [1, 2, 3].map((posicion) => ({ tipo: 'POSICION' as const, posicion, titulo: `Lugar ${posicion}` }));
+    const scorer = { tipo: 'GOLEADOR' as const, posicion: 0, titulo: 'Goleador', monto: 1500 };
+    const saved = await divisionService.update(ids.division, { premios: [...premios, scorer] }, actor);
+    expect((saved as typeof saved & { premios: unknown[] }).premios).toHaveLength(4);
+    await divisionService.update(ids.division, { nombre: 'Con premios' }, actor);
+    expect(await prisma.premio.count({ where: { divisionId: ids.division } })).toBe(4);
+    await expect(prisma.premio.create({ data: { ...premios[0], divisionId: ids.division } })).rejects.toThrow();
+    await expect(prisma.premio.create({ data: { ...premios[0], posicion: 4, divisionId: ids.division } })).rejects.toThrow();
+    await expect(prisma.premio.create({ data: { ...scorer, posicion: 1, divisionId: ids.division } })).rejects.toThrow();
+    await expect(divisionService.update(ids.division, { premios: [scorer], categoriaId: 'missing-category' }, actor)).rejects.toThrow();
+    expect(await prisma.premio.count({ where: { divisionId: ids.division } })).toBe(4);
+    await divisionService.update(ids.division, { premios: [scorer] }, actor);
+    expect(await prisma.premio.count({ where: { divisionId: ids.division } })).toBe(1);
+    await divisionService.update(ids.division, { premios: [] }, actor);
+    expect(await prisma.premio.count({ where: { divisionId: ids.division } })).toBe(0);
+  }, 60_000);
+
+  test('division prize writes wait on the same lock before validating duplicate places', async () => {
+    const client = newPrismaClient('it-prize-lock');
+    let release!: () => void;
+    let locked!: () => void;
+    const ready = new Promise<void>((resolve) => { locked = resolve; });
+    const hold = new Promise<void>((resolve) => { release = resolve; });
+    const blocker = client.$transaction(async (tx) => {
+      await lockDivisionPrizes(tx, ids.division);
+      locked();
+      await hold;
+      await tx.premio.create({ data: { divisionId: ids.division, posicion: 1, titulo: 'Campeón' } });
+    }, { timeout: 30_000 });
+    let writing: Promise<unknown> | undefined;
+    try {
+      await Promise.race([ready, blocker]);
+      writing = premioService.create({ divisionId: ids.division, posicion: 1, titulo: 'Duplicado' }, { ...owner, rol: 'ADMINISTRADOR' }).catch((error) => error);
+      expect(await waitForBlockedAdvisoryLock()).toBe(true);
+      release();
+      await blocker;
+      expect(await writing).toMatchObject({ statusCode: 422 });
+      expect(await prisma.premio.count({ where: { divisionId: ids.division } })).toBe(1);
+    } finally {
+      release();
+      await blocker;
+      await writing;
+      await client.$disconnect();
+    }
+  }, 60_000);
+
   test('removing a player from a team preserves the division roster and dorsal', async () => {
     await prisma.equipoJugador.delete({
       where: { equipoId_jugadorId: { equipoId: ids.teams[0], jugadorId: ids.player } },

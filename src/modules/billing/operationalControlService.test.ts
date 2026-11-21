@@ -92,7 +92,7 @@ describe('billing operational control service', () => {
     }) });
   });
 
-  it('requires every rollout layer and fails closed on control query errors', async () => {
+  it('keeps historical capacity purchases disabled even with every rollout layer enabled', async () => {
     const findUnique = vi.fn().mockResolvedValue({ mode: 'ENABLED' });
     const client = { billingOperationalControl: { findUnique } } as never;
     await expect(resolvePurchasesEnabled('PREVIEW', true, client)).resolves.toBe(false);
@@ -104,10 +104,12 @@ describe('billing operational control service', () => {
     await expect(resolvePurchasesEnabled('PREVIEW', true, client)).resolves.toBe(false);
 
     mocks.env.BILLING_RESOURCE_ACCESS_SHADOW_ENABLED = true;
-    await expect(resolvePurchasesEnabled('PREVIEW', true, client)).resolves.toBe(true);
+    mocks.env.BILLING_RESOURCE_ACCESS_ENFORCEMENT_ENABLED = true;
+    await expect(resolvePurchasesEnabled('PREVIEW', true, client)).resolves.toBe(false);
     await expect(resolvePurchasesEnabled('PREVIEW', false, client)).resolves.toBe(false);
 
     findUnique.mockRejectedValueOnce(new Error('database unavailable'));
     await expect(resolvePurchasesEnabled('PREVIEW', true, client)).resolves.toBe(false);
+    expect(findUnique).not.toHaveBeenCalled();
   });
 });

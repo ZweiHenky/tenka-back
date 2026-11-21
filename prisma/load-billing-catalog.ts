@@ -1,11 +1,12 @@
 import { loadCatalogManifestDraft } from '../src/modules/billing/catalogDraft';
-import { MX_2026_09_V1_CATALOG_MANIFEST } from '../src/modules/billing/manifests/mx-2026-09-v1';
+import { parseDevelopmentCatalogInvocation } from '../src/modules/billing/developmentCatalogInvocation';
 import { createDevelopmentPrismaClient } from '../src/utils/developmentDatabase';
 
 const prisma = createDevelopmentPrismaClient();
 
 async function main(): Promise<void> {
-  const result = await loadCatalogManifestDraft(prisma, 'PREVIEW', MX_2026_09_V1_CATALOG_MANIFEST);
+  const { manifest } = parseDevelopmentCatalogInvocation('load', process.argv.slice(2));
+  const result = await loadCatalogManifestDraft(prisma, 'PREVIEW', manifest);
   console.log(`Billing catalog ${result.version} ready as DRAFT with ${result.productCount} products (${result.id}).`);
 }
 

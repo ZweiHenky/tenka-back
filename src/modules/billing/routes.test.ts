@@ -33,6 +33,7 @@ const mocks = vi.hoisted(() => ({
   confirmChangeOperationFinalStep: vi.fn(),
   abandonChangeOperation: vi.fn(),
   billingSyncLimiter: vi.fn((_req, _res, next) => next()),
+  billingCheckoutOutcomeLimiter: vi.fn((_req, _res, next) => next()),
 }));
 
 vi.mock('../../middlewares/authMiddleware', () => ({
@@ -42,6 +43,7 @@ vi.mock('../../middlewares/authMiddleware', () => ({
 vi.mock('../../middlewares/rateLimits', () => ({
   destructiveOperationLimiter: mocks.destructiveOperationLimiter,
   billingSyncLimiter: mocks.billingSyncLimiter,
+  billingCheckoutOutcomeLimiter: mocks.billingCheckoutOutcomeLimiter,
 }));
 vi.mock('./controller', () => ({
   billingController: {
@@ -241,7 +243,7 @@ describe('billing routes', () => {
     ]);
     expect(outcomeLayer.route.stack.map((entry: any) => entry.handle)).toEqual([
       mocks.requireLeagueRole,
-      mocks.billingSyncLimiter,
+      mocks.billingCheckoutOutcomeLimiter,
       mocks.checkoutOutcome,
     ]);
     expect(abandonLayer.route.stack.map((entry: any) => entry.handle)).toEqual([

@@ -246,7 +246,7 @@ describe('consultas de lectura de liga', () => {
 
     const select = mocks.ligaFindMany.mock.calls[0][0].select;
     expect(select).toEqual(expect.objectContaining({ id: true, nombre: true, descripcion: true, logo: true, cancha: true, ubicacionId: true }));
-    expect(select.ubicacion).toEqual({ select: { nombreCompleto: true } });
+    expect(select.ubicacion).toEqual({ select: { nombreCompleto: true, lat: true, lng: true } });
     expect(select).not.toHaveProperty('user');
     expect(select).not.toHaveProperty('canchas');
     expect(select).not.toHaveProperty('arbitros');

@@ -105,6 +105,7 @@ export interface LigaEntity {
   canchas?: LigaCanchaEntity[];
   arbitros?: LigaArbitroEntity[];
   managementAccess?: 'FULL' | 'LIMITED_SETUP' | 'READ_ONLY' | 'BLOCKED';
+  adCoverage?: { adsSuppressed: boolean; validUntil: Date | null };
   managementReason?: string;
   migrationOverlayActive?: boolean;
   migrationDeadline?: Date;
@@ -121,7 +122,7 @@ export interface PublicLeagueListDto extends UserLeagueListDto {
   descripcion: string;
   cancha: string | null;
   ubicacionId: string;
-  ubicacion?: { nombreCompleto: string };
+  ubicacion?: { nombreCompleto: string; lat: number; lng: number };
   distanceKm?: number;
   divisiones: Array<{
     id: string;

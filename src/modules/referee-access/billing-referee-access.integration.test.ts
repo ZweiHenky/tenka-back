@@ -68,7 +68,7 @@ async function setup() {
 }
 
 describe('referee token billing enforcement', () => {
-  test('consumes an allowed token and rolls back a read-only token result', async () => {
+  test('consumes valid tokens independently of historical free assignments', async () => {
     const { freeLink, readOnlyLink } = await setup();
     const previousEnforcement = env.BILLING_RESOURCE_ACCESS_ENFORCEMENT_ENABLED;
     env.BILLING_RESOURCE_ACCESS_ENFORCEMENT_ENABLED = true;
@@ -81,11 +81,11 @@ describe('referee token billing enforcement', () => {
 
       await expect(refereeAccessService.updateResultByToken(`Bearer ${readOnlyLink.token}`, {
         expectedVersion: 0, estado: 'FINALIZADO', golesLocal: 0, golesVisitante: 0, allocations: [],
-      })).rejects.toMatchObject({ code: 'BILLING_RESOURCE_READ_ONLY' });
+      })).resolves.toMatchObject({ id: ids.readOnlyMatch, estado: 'FINALIZADO', version: 1 });
       await expect(prisma.partido.findUniqueOrThrow({ where: { id: ids.readOnlyMatch } }))
-        .resolves.toMatchObject({ estado: 'PROGRAMADO', version: 0, golesLocal: 0, golesVisitante: 0 });
+        .resolves.toMatchObject({ estado: 'FINALIZADO', version: 1, golesLocal: 0, golesVisitante: 0 });
       await expect(prisma.partidoRefereeAccess.findFirstOrThrow({ where: { partidoId: ids.readOnlyMatch } }))
-        .resolves.toMatchObject({ usedAt: null });
+        .resolves.toMatchObject({ usedAt: expect.any(Date) });
     } finally {
       env.BILLING_RESOURCE_ACCESS_ENFORCEMENT_ENABLED = previousEnforcement;
     }

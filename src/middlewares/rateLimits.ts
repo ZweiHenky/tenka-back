@@ -81,3 +81,10 @@ export const billingSyncLimiter = createRateLimiter({
   limit: env.BILLING_SYNC_RATE_LIMIT,
   keyGenerator: actorKey,
 });
+
+// Store outcomes must not compete with preview/sync retries for the same bucket.
+export const billingCheckoutOutcomeLimiter = createRateLimiter({
+  name: 'billing-checkout-outcome',
+  windowMs: env.BILLING_SYNC_RATE_WINDOW_MINUTES * 60 * 1000,
+  limit: env.BILLING_SYNC_RATE_LIMIT,
+});

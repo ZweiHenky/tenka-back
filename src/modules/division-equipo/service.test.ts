@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+// Domain/query-budget tests: the authoritative plan matrix is tested separately.
+vi.mock('../billing/leaguePlan', () => ({ assertLeaguePlanAccess: vi.fn() }));
 
 const mocks = vi.hoisted(() => ({
   findByDivision: vi.fn(),

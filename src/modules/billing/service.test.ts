@@ -1,20 +1,24 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { env } from '../../config/env';
+vi.mock('./leaguePlan', () => ({ resolveLeaguePlan: vi.fn().mockResolvedValue({ limits: { teams: null, leagues: 1, divisions: 3 } }) }));
 
 vi.mock('./paidAccessShadow', () => ({
   resolvePaidAccessShadowInTransaction: vi.fn().mockResolvedValue({ state: 'NONE', reason: 'NO_CURRENT_PERIOD' }),
 }));
+import { resolvePaidAccessShadowInTransaction } from './paidAccessShadow';
 import {
   bootstrapBillingAccount,
   detachBillingAccount,
   ensureBillingAccount,
   ensureInitialFreeManagementGrant,
+  getBillingState,
   resolveAccountAccessPolicy,
 } from './service';
 
 const originalEnforcement = env.BILLING_RESOURCE_ACCESS_ENFORCEMENT_ENABLED;
 afterEach(() => {
   env.BILLING_RESOURCE_ACCESS_ENFORCEMENT_ENABLED = originalEnforcement;
+  vi.mocked(resolvePaidAccessShadowInTransaction).mockResolvedValue({ state: 'NONE', reason: 'NO_CURRENT_PERIOD' });
 });
 
 describe('billing free foundation', () => {
@@ -74,7 +78,7 @@ describe('billing free foundation', () => {
       role: 'LIGA',
       billingAccountId: 'billing-1',
       revenueCatAppUserId: 'billing-1',
-      effectiveCapacity: 1,
+      effectiveCapacity: 3,
       purchasesEnabled: false,
     });
     expect(client.$transaction).toHaveBeenCalledOnce();
@@ -103,12 +107,13 @@ describe('billing free foundation', () => {
         findFirst: vi.fn().mockResolvedValue({
           id: 'division-1',
           nombre: 'Primera',
+          createdAt: new Date('2026-09-01T12:00:00.000Z'),
           liga: { id: 'league-1', nombre: 'Liga Centro' },
         }),
       },
     } as any;
 
-    await ensureInitialFreeManagementGrant(tx, 'user-1', 'division-1');
+    await expect(ensureInitialFreeManagementGrant(tx, 'user-1', 'division-1')).resolves.toBe('INITIAL_FREE');
     expect(create).toHaveBeenCalledWith({ data: {
       userId: 'user-1',
       billingAccountId: 'billing-1',
@@ -138,19 +143,83 @@ describe('billing free foundation', () => {
     expect(create).not.toHaveBeenCalled();
   });
 
-  it('never reissues the initial free grant after paid history exists', async () => {
+  it('materializes the first post-expiration division as a paid-expiration grant', async () => {
+    const create = vi.fn();
+    const now = new Date('2026-10-06T12:00:00.000Z');
+    const tx = {
+      $queryRaw: vi.fn().mockResolvedValue([{ now }]),
+      billingAccount: { findUnique: vi.fn().mockResolvedValue({ id: 'billing-1' }) },
+      freeManagementGrant: { findFirst: vi.fn().mockResolvedValue(null), create },
+      billingPeriod: { findFirst: vi.fn().mockResolvedValue({
+        effectiveEnd: new Date('2026-10-05T12:00:00.000Z'),
+        endedEarlyAt: null,
+        enforcedAt: new Date('2026-09-05T12:00:00.000Z'),
+      }) },
+      division: {
+        count: vi.fn().mockResolvedValue(1),
+        findFirst: vi.fn().mockResolvedValue({
+          id: 'division-2', nombre: 'Nueva', createdAt: now, liga: { id: 'league-1', nombre: 'Liga' },
+        }),
+      },
+    } as any;
+
+    await expect(ensureInitialFreeManagementGrant(tx, 'user-1', 'division-2'))
+      .resolves.toBe('PAID_EXPIRATION');
+
+    expect(create).toHaveBeenCalledWith({ data: expect.objectContaining({
+      divisionId: 'division-2', source: 'PAID_EXPIRATION', grantedAt: now,
+    }) });
+  });
+
+  it('does not create a late free grant while paid access is current', async () => {
+    vi.mocked(resolvePaidAccessShadowInTransaction).mockResolvedValue({
+      state: 'PAID', capacity: 2, assignments: [],
+    });
     const create = vi.fn();
     const tx = {
       billingAccount: { findUnique: vi.fn().mockResolvedValue({ id: 'billing-1' }) },
       freeManagementGrant: { findFirst: vi.fn().mockResolvedValue(null), create },
-      billingPeriod: { findFirst: vi.fn().mockResolvedValue({ id: 'period-1' }) },
-      division: { count: vi.fn(), findFirst: vi.fn() },
+      billingPeriod: { findFirst: vi.fn().mockResolvedValue({
+        effectiveEnd: new Date('2026-11-05T12:00:00.000Z'),
+        endedEarlyAt: null,
+        enforcedAt: new Date('2026-09-05T12:00:00.000Z'),
+      }) },
+      division: {
+        count: vi.fn().mockResolvedValue(1),
+        findFirst: vi.fn().mockResolvedValue({
+          id: 'division-2', nombre: 'Nueva', createdAt: new Date(), liga: { id: 'league-1', nombre: 'Liga' },
+        }),
+      },
     } as any;
 
-    await ensureInitialFreeManagementGrant(tx, 'user-1', 'division-2');
-
+    await expect(ensureInitialFreeManagementGrant(tx, 'user-1', 'division-2')).resolves.toBeNull();
     expect(create).not.toHaveBeenCalled();
-    expect(tx.division.findFirst).not.toHaveBeenCalled();
+  });
+
+  it('does not infer a paid-expiration grant for a division that predates expiration', async () => {
+    const create = vi.fn();
+    const now = new Date('2026-10-06T12:00:00.000Z');
+    const tx = {
+      $queryRaw: vi.fn().mockResolvedValue([{ now }]),
+      billingAccount: { findUnique: vi.fn().mockResolvedValue({ id: 'billing-1' }) },
+      freeManagementGrant: { findFirst: vi.fn().mockResolvedValue(null), create },
+      billingPeriod: { findFirst: vi.fn().mockResolvedValue({
+        effectiveEnd: new Date('2026-10-05T12:00:00.000Z'),
+        endedEarlyAt: null,
+        enforcedAt: new Date('2026-09-05T12:00:00.000Z'),
+      }) },
+      division: {
+        count: vi.fn().mockResolvedValue(1),
+        findFirst: vi.fn().mockResolvedValue({
+          id: 'division-2', nombre: 'Anterior',
+          createdAt: new Date('2026-10-01T12:00:00.000Z'),
+          liga: { id: 'league-1', nombre: 'Liga' },
+        }),
+      },
+    } as any;
+
+    await expect(ensureInitialFreeManagementGrant(tx, 'user-1', 'division-2')).resolves.toBeNull();
+    expect(create).not.toHaveBeenCalled();
   });
 
   it('detaches financial identity before functional account deletion', async () => {
@@ -226,5 +295,48 @@ describe('billing free foundation', () => {
     const policy = await resolveAccountAccessPolicy('user-1', client);
     expect(policy).toMatchObject({ effectiveAccess: 'FREE' });
     expect(policy).not.toHaveProperty('migrationOverlayActive');
+  });
+});
+
+describe('billing state store management', () => {
+  function stateClient(extra: Record<string, unknown> = {}) {
+    return {
+      user: { findUnique: vi.fn().mockResolvedValue({ rol: 'LIGA' }) },
+      billingAccount: { findUnique: vi.fn().mockResolvedValue({ id: 'billing-1', freeGrants: [] }) },
+      ...extra,
+    } as any;
+  }
+
+  it('exposes the Google Play management url for an active paid subscription', async () => {
+    const client = stateClient({
+      billingProviderSubscriptionChain: {
+        findMany: vi.fn().mockResolvedValue([{
+          subscriptions: [{
+            id: 'sub-1',
+            store: 'GOOGLE',
+            currentStoreProductId: 'tenka_capacity_4',
+            entitlementActive: true,
+            providerStatusUpdatedAt: new Date('2026-01-01T00:00:00.000Z'),
+            willRenew: false,
+          }],
+        }]),
+      },
+    });
+
+    await expect(getBillingState('user-1', client)).resolves.toMatchObject({
+      billingAccountId: 'billing-1',
+      subscriptionManagement: {
+        url: 'https://play.google.com/store/account/subscriptions?sku=tenka_capacity_4&package=studio.tenka.app',
+        store: 'GOOGLE',
+        storeProductId: 'tenka_capacity_4',
+        willRenew: false,
+      },
+    });
+  });
+
+  it('reports no store management when the account has no provider ledger', async () => {
+    await expect(getBillingState('user-1', stateClient())).resolves.toMatchObject({
+      subscriptionManagement: null,
+    });
   });
 });

@@ -9,6 +9,7 @@ import {
   databaseIdentity,
   resolveBillingCatalogPromotion,
   resolveDevelopmentScriptDatabase,
+  resolvePreviewFreeGrantRepair,
   resolvePrismaCommand,
   resolveProductionBillingMigrationPreparation,
 } from './db-safety.mjs'
@@ -89,6 +90,44 @@ test('migrate dev requires a separate shadow target', () => {
     ...developmentEnv,
     SHADOW_DATABASE_URL: developmentEnv.DEV_DIRECT_DATABASE_URL,
   }), /SHADOW_DATABASE_URL must target a different database/)
+})
+
+test('development deploy applies existing migrations through a local-only guard without shadow', () => {
+  const confirmation = '--confirm=development-migration-deploy'
+  const env = { ...developmentEnv, SHADOW_DATABASE_URL: undefined }
+  assert.deepEqual(resolvePrismaCommand('migrate-deploy', 'development', env, [confirmation]), {
+    args: ['migrate', 'deploy'], databaseUrl: env.DEV_DIRECT_DATABASE_URL,
+  })
+  assert.throws(() => resolvePrismaCommand('migrate-deploy', 'development', env), /requires exactly one/)
+  assert.throws(() => resolvePrismaCommand('migrate-deploy', 'development', env, [confirmation, confirmation]), /requires exactly one/)
+  assert.throws(() => resolvePrismaCommand('migrate-deploy', 'development', productionEnv, [confirmation]), /requires APP_ENV=local/)
+  assert.throws(() => resolvePrismaCommand('migrate-deploy', 'development', previewEnv, [confirmation]), /requires APP_ENV=local/)
+  assert.throws(() => resolvePrismaCommand('migrate-deploy', 'development', {
+    ...env, DEV_DATABASE_URL: undefined, DATABASE_URL: productionEnv.DATABASE_URL,
+  }, [confirmation]), /DEV_DATABASE_URL is required/)
+  assert.throws(() => resolvePrismaCommand('migrate-deploy', 'development', {
+    ...env, DEV_DIRECT_DATABASE_URL: env.DEV_DATABASE_URL,
+  }, [confirmation]), /direct connection/)
+  assert.throws(() => resolvePrismaCommand('migrate-deploy', 'development', {
+    ...env, RAILWAY_PROJECT_ID: 'linked-project',
+  }, [confirmation]), /local-only/)
+  assert.throws(() => resolvePrismaCommand('migrate-deploy', 'development', {
+    ...env, DEV_DIRECT_DATABASE_URL: `${env.DEV_DIRECT_DATABASE_URL}?schema=tenka_integration`,
+  }, [confirmation]), /must not override/)
+  assert.throws(() => resolvePrismaCommand('migrate-deploy', 'development', env, [confirmation, '--force']), /unsupported option/)
+})
+
+test('development deploy dry-run validates its target without a database connection', () => {
+  const result = spawnSync(process.execPath, [
+    fileURLToPath(new URL('./prisma-command.mjs', import.meta.url)),
+    'migrate-deploy', 'development', '--confirm=development-migration-deploy', '--dry-run',
+  ], { cwd: process.cwd(), env: { ...process.env, ...developmentEnv, SHADOW_DATABASE_URL: '',
+    RAILWAY_ENVIRONMENT_NAME: '', RAILWAY_PROJECT_ID: '', RAILWAY_SERVICE_ID: '',
+  }, encoding: 'utf8' })
+  assert.equal(result.status, 0, result.stderr)
+  assert.match(result.stdout, /Development migration guard validated/)
+  assert.match(result.stdout, /No database connection was opened/)
+  assert.doesNotMatch(result.stdout, /Loaded Prisma config/)
 })
 
 test('development reset requires its explicit confirmation and cannot target production', () => {
@@ -283,6 +322,30 @@ test('billing catalog promotion accepts only the approved manifest in its exact 
   ])
 })
 
+test('three-quarterly pilot has a fixed digest and can only be promoted in staging', () => {
+  const version = '2026-10-mx-google-3-quarterly-preview-v2'
+  const hash = '462590281b6a05fa3786f219fe12753de9d6ff4f1ff721214e2739e3686cf968'
+  const options = [`--manifest=${version}`, `--manifest-sha256=${hash}`, '--confirm=billing-catalog-preview-load']
+  assert.equal(resolveBillingCatalogPromotion('load', 'preview', options, previewEnv).manifestVersion, version)
+  assert.throws(() => resolveBillingCatalogPromotion('load', 'production', [
+    `--manifest=${version}`, `--manifest-sha256=${hash}`, '--confirm=billing-catalog-production-load', '--confirm=production', '--confirm-snapshot',
+  ], productionEnv), /preview-only/)
+  assert.throws(() => resolveBillingCatalogPromotion('load', 'preview', [options[0], '--manifest-sha256=' + 'a'.repeat(64), options[2]], previewEnv))
+})
+
+test('development catalog scripts forward only the pinned pilot and explicit confirmation', () => {
+  const options = ['--manifest=2026-10-mx-google-3-quarterly-preview-v2',
+    '--manifest-sha256=462590281b6a05fa3786f219fe12753de9d6ff4f1ff721214e2739e3686cf968',
+    '--confirm=billing-catalog-development']
+  for (const name of ['load-billing-catalog', 'approve-activate-billing-catalog']) {
+    assert.deepEqual(resolveDevelopmentScriptOptions(name, options).childArgs, options)
+    assert.equal(resolveDevelopmentScriptOptions(name, [...options, '--dry-run']).dryRun, true)
+    assert.throws(() => resolveDevelopmentScriptOptions(name, options.slice(0, 2)))
+    assert.throws(() => resolveDevelopmentScriptOptions(name, [options[0], '--manifest-sha256=' + '0'.repeat(64), options[2]]))
+    assert.throws(() => resolveDevelopmentScriptOptions(name, [...options, '--manifest=2026-09-mx-v1']))
+  }
+})
+
 test('billing catalog promotion fails closed across preview and production', () => {
   assert.throws(
     () => resolveBillingCatalogPromotion('load', 'preview', catalogOptions('load', 'preview'), productionEnv),
@@ -304,6 +367,44 @@ test('billing catalog promotion fails closed across preview and production', () 
     }),
     /64-character hexadecimal secret/,
   )
+})
+
+test('preview free grant repair requires one explicit account and staging context', () => {
+  const options = [
+    '--billing-account-id=billing_account01',
+    '--confirm=preview-post-expiration-free-grant-repair',
+  ]
+  const resolved = resolvePreviewFreeGrantRepair(options, previewEnv)
+  assert.equal(resolved.billingAccountId, 'billing_account01')
+  assert.deepEqual(resolved.childArgs, options)
+  assert.throws(
+    () => resolvePreviewFreeGrantRepair(options, productionEnv),
+    /requires APP_ENV=preview and DB_TARGET=preview/,
+  )
+  assert.throws(
+    () => resolvePreviewFreeGrantRepair(options, { ...previewEnv, RAILWAY_ENVIRONMENT_NAME: 'production' }),
+    /Railway staging environment/,
+  )
+  assert.throws(
+    () => resolvePreviewFreeGrantRepair(options.slice(1), previewEnv),
+    /exactly one billing account/,
+  )
+})
+
+test('preview free grant repair dry-run opens no database connection', () => {
+  const result = spawnSync(
+    process.execPath,
+    [
+      fileURLToPath(new URL('./preview-free-grant-repair-script.mjs', import.meta.url)),
+      '--billing-account-id=billing_account01',
+      '--confirm=preview-post-expiration-free-grant-repair',
+      '--dry-run',
+    ],
+    { cwd: process.cwd(), env: { ...process.env, ...previewEnv }, encoding: 'utf8' },
+  )
+  assert.equal(result.status, 0, result.stderr)
+  assert.match(result.stdout, /No database connection was opened/)
+  assert.doesNotMatch(result.stdout, /Running protected/)
 })
 
 test('billing catalog promotion rejects altered manifests, confirmations, URLs, and options', () => {

@@ -9,6 +9,7 @@ import type { Prisma } from '../../generated/prisma/client';
  * hasta el siguiente refetch — cayendo al fallback legacy y mostrando todas las canchas.
  */
 const DIVISION_WRITE_INCLUDE = {
+  premios: { orderBy: { posicion: 'asc' } },
   canchaHorarios: { select: { canchaId: true, diasPartido: true, horarioPartido: true } },
 } as const;
 

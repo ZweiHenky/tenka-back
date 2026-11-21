@@ -22,6 +22,8 @@ interface ClaimedReconciliation {
   consecutiveFailures: number;
 }
 
+export type ReconciliationBusyReason = 'PROCESSING' | 'PROVIDER_BACKOFF' | 'UNKNOWN';
+
 export type ReconciliationProcessOutcome =
   | { kind: 'SUCCESS'; result: BillingReconciliationResult }
   | { kind: 'BLOCKING'; result: BillingReconciliationResult; nextDueAt: Date }
@@ -175,7 +177,7 @@ async function claimSpecificReconciliation(
   workerId: string,
   delayMinutes: number,
   client: PrismaClient = prisma,
-): Promise<{ job: ClaimedReconciliation | null; nextDueAt: Date | null }> {
+): Promise<{ job: ClaimedReconciliation | null; nextDueAt: Date | null; busyReason?: ReconciliationBusyReason }> {
   return client.$transaction(async (tx) => {
     await configureRawQuerySchema(tx);
     await tx.$executeRaw`
@@ -220,15 +222,18 @@ async function claimSpecificReconciliation(
       RETURNING "billingAccountId", "consecutiveFailures"
     `;
     if (job) return { job, nextDueAt: null };
-    const [pending] = await tx.$queryRaw<Array<{ nextDueAt: Date | null }>>`
-      SELECT CASE
+    const [pending] = await tx.$queryRaw<Array<{ status: string; nextDueAt: Date | null }>>`
+      SELECT status, CASE
         WHEN status = 'PROCESSING' THEN "leaseUntil"
         ELSE "nextAttemptAt"
       END AS "nextDueAt"
       FROM billing_revenuecat_reconciliations
       WHERE "billingAccountId" = ${billingAccountId}
     `;
-    return { job: null, nextDueAt: pending?.nextDueAt ? new Date(pending.nextDueAt) : null };
+    return {
+      job: null, nextDueAt: pending?.nextDueAt ? new Date(pending.nextDueAt) : null,
+      busyReason: pending?.status === 'PROCESSING' ? 'PROCESSING' : pending?.status === 'RETRY' ? 'PROVIDER_BACKOFF' : 'UNKNOWN',
+    };
   });
 }
 
@@ -418,14 +423,14 @@ export async function reconcilePeriodicCandidateNow(
   workerId: string,
   client: PrismaClient = prisma,
   reconcile: typeof reconcileRevenueCatGoogleLedger = reconcileRevenueCatGoogleLedger,
-): Promise<ReconciliationProcessOutcome | { kind: 'BUSY'; nextDueAt: Date | null }> {
+): Promise<ReconciliationProcessOutcome | { kind: 'BUSY'; nextDueAt: Date | null; reason: ReconciliationBusyReason }> {
   const claim = await claimSpecificReconciliation(
     billingAccountId,
     workerId,
     env.BILLING_RECONCILIATION_ACTIVE_INTERVAL_MINUTES,
     client,
   );
-  if (!claim.job) return { kind: 'BUSY', nextDueAt: claim.nextDueAt };
+  if (!claim.job) return { kind: 'BUSY', nextDueAt: claim.nextDueAt, reason: claim.busyReason ?? 'UNKNOWN' };
   return processReconciliation(claim.job, workerId, {
     client,
     assertIdentity: async () => undefined,

@@ -24,6 +24,12 @@ vi.mock('./catalog', () => ({
 vi.mock('./paidAccessShadow', () => ({
   resolvePaidAccessShadowInTransaction: mocks.resolvePaidAccessShadowInTransaction,
 }));
+// Exercise the historical two-step engine independently of the current monthly
+// commerce rollout. monthlyCommercePolicy.test.ts covers the live restrictions.
+vi.mock('./monthlyCommercePolicy', async (importOriginal) => ({
+  ...await importOriginal<typeof import('./monthlyCommercePolicy')>(),
+  assertMonthlyCommerce: vi.fn(),
+}));
 
 import {
   abandonBillingChangeOperation,
@@ -45,7 +51,7 @@ function catalogProduct(capacity: number, billingInterval: string, store: 'APPLE
     billingInterval,
     capacity,
     store,
-    storeProductId: `tenka_capacity_${capacity}`,
+    storeProductId: `tenka_capacity_${capacity}${store === 'GOOGLE' && billingInterval !== 'MONTHLY' ? `_${billingInterval.toLowerCase()}` : ''}`,
     basePlanId: store === 'GOOGLE' ? billingInterval.toLowerCase() : null,
     revenueCatOfferingId: `capacity_${capacity}`,
     revenueCatPackageId: '$rc_monthly',
@@ -121,10 +127,14 @@ function googleSubscription(overrides: Record<string, unknown> = {}) {
 
 function currentPeriod(subscription = googleSubscription(), storeEnvironment = 'SANDBOX') {
   return {
+    id: 'period-1',
     primaryProviderPeriod: {
       store: subscription.store,
       storeEnvironment,
       billingInterval: subscription.currentBillingInterval,
+      storeProductId: subscription.store === 'GOOGLE' && subscription.currentBillingInterval !== 'MONTHLY'
+        ? `${subscription.currentLogicalProductId}_${subscription.currentBillingInterval.toLowerCase()}` : subscription.currentLogicalProductId,
+      basePlanId: subscription.store === 'GOOGLE' ? subscription.currentBillingInterval.toLowerCase() : null,
       subscription,
     },
   };
@@ -165,6 +175,39 @@ beforeEach(() => {
 });
 
 describe('classifyBillingChange', () => {
+  it.each(INTERVALS)('confirms an increase in %s with one durable attempt and no periodicity step', async (interval) => {
+    const tx = transaction();
+    tx.billingPeriod.findFirst.mockResolvedValue(currentPeriod(googleSubscription({ currentBillingInterval: interval })));
+    tx.billingProductCatalog.findUnique.mockResolvedValue({ logicalProductId: 'tenka_capacity_6', billingInterval: interval });
+    const preview = await previewBillingChange(upgradeInput('tenka_capacity_6', interval), client(tx));
+    const result = await confirmBillingChange({ confirm: { targetVariantId: preview.target.variantId,
+      expectedSourceVariantId: preview.current!.variantId, previewFingerprint: preview.previewFingerprint },
+      idempotencyKey: 'capacity-upgrade-key', actor: { userId: 'user-1', requestId: 'capacity-upgrade' },
+    }, client(tx));
+    expect(result.instruction).toMatchObject({ step: 'FIRST', replacementMode: 'CHARGE_PRORATED_PRICE', targetVariant: { capacity: 6, billingInterval: interval } });
+    expect(tx.billingChangeOperation.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({
+      type: 'GOOGLE_CAPACITY_CHANGE', intermediateVariantId: preview.target.variantId, targetVariantId: preview.target.variantId,
+      sourceBillingPeriodId: 'period-1', renewalDivisionIds: [],
+    }) }));
+    expect(tx.billingCheckoutAttempt.create).toHaveBeenCalledTimes(1);
+  });
+
+  it('requires an exact live renewal selection for a reduction and stores only the confirmed choices', async () => {
+    const tx = transaction();
+    mocks.resolvePaidAccessShadowInTransaction.mockResolvedValue(paid(3, 3));
+    tx.billingProductCatalog.findUnique.mockResolvedValue({ logicalProductId: 'tenka_capacity_2', billingInterval: 'MONTHLY' });
+    const preview = await previewBillingChange(upgradeInput('tenka_capacity_2'), client(tx));
+    const confirm = { targetVariantId: preview.target.variantId, expectedSourceVariantId: preview.current!.variantId, previewFingerprint: preview.previewFingerprint };
+    const request = { confirm, idempotencyKey: 'capacity-reduction-key', actor: { userId: 'user-1', requestId: 'reduction' } };
+    for (const renewalDivisionIds of [undefined, ['division-1'], ['division-1', 'foreign'], ['division-1', 'division-1']]) {
+      await expect(confirmBillingChange({ ...request, confirm: { ...confirm, renewalDivisionIds } }, client(tx)))
+        .rejects.toMatchObject({ code: 'BILLING_RENEWAL_SELECTION_REQUIRED' });
+    }
+    expect(tx.billingChangeOperation.create).not.toHaveBeenCalled();
+    const result = await confirmBillingChange({ ...request, confirm: { ...confirm, renewalDivisionIds: ['division-2', 'division-3'] } }, client(tx));
+    expect(result.instruction.replacementMode).toBe('DEFERRED');
+    expect(tx.billingChangeOperation.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ renewalDivisionIds: ['division-2', 'division-3'] }) }));
+  });
   it('classifies immediate, two-step and deferred directions', () => {
     expect(classifyBillingChange('GOOGLE', { capacity: 3, billingInterval: 'MONTHLY' }, { capacity: 6, billingInterval: 'MONTHLY' }))
       .toEqual({ direction: 'UPGRADE', timing: 'IMMEDIATE' });
@@ -385,6 +428,32 @@ describe('previewBillingChange', () => {
 });
 
 describe('billing change confirmation', () => {
+  it('does not treat a legacy paid product as the replacement SKU just because capacity and interval match', async () => {
+    const tx = transaction({ billingPeriod: { findFirst: vi.fn().mockResolvedValue({
+      primaryProviderPeriod: { store: 'GOOGLE', storeEnvironment: 'SANDBOX', billingInterval: 'ANNUAL',
+        storeProductId: 'tenka_capacity_3_legacy', basePlanId: 'annual', subscription: { providerSubscriptionChainId: 'chain-legacy' } },
+    }) } });
+    const result = await previewBillingChange(upgradeInput('tenka_capacity_6'), client(tx));
+    expect(result).toMatchObject({ eligible: false, reason: 'CURRENT_VARIANT_UNKNOWN' });
+    expect(tx.billingChangeOperation.create).not.toHaveBeenCalled();
+  });
+
+  it('blocks a two-step preview before any purchase if DEFERRED would switch base plans of the same Google product', async () => {
+    const release = catalog();
+    for (const product of release.release.products) product.storeProductId = product.logicalProductId;
+    mocks.getActiveBillingCatalog.mockResolvedValue(release);
+    const tx = transaction();
+    const preview = await previewBillingChange(upgradeInput('tenka_capacity_6', 'ANNUAL'), client(tx));
+    expect(preview).toMatchObject({ eligible: false, reason: 'GOOGLE_DEFERRED_SAME_PRODUCT_UNSUPPORTED' });
+    await expect(confirmBillingChange({
+      confirm: { targetVariantId: preview.target.variantId, expectedSourceVariantId: preview.current!.variantId,
+        previewFingerprint: preview.previewFingerprint },
+      idempotencyKey: 'same-product-confirm-0001', actor: { userId: 'user-1', requestId: 'request-1' },
+    }, client(tx))).rejects.toMatchObject({ code: 'BILLING_CHANGE_UNSUPPORTED' });
+    expect(tx.billingChangeOperation.create).not.toHaveBeenCalled();
+    expect(tx.billingCheckoutAttempt.create).not.toHaveBeenCalled();
+  });
+
   it('revalidates a two-step preview and persists the first attempt before store IO', async () => {
     const tx = transaction();
     const preview = await previewBillingChange(upgradeInput('tenka_capacity_6', 'ANNUAL'), client(tx));
@@ -411,12 +480,14 @@ describe('billing change confirmation', () => {
       data: expect.objectContaining({
         status: 'FIRST_PURCHASE_PENDING', sourceVariantId: 'variant-google-3-monthly',
         intermediateVariantId: 'variant-google-6-monthly', targetVariantId: 'variant-google-6-annual',
+        createdAt: now, updatedAt: now,
       }),
     }));
     expect(tx.billingCheckoutAttempt.create).toHaveBeenCalledWith(expect.objectContaining({
       data: expect.objectContaining({
         purpose: 'PRODUCT_CHANGE_FIRST_STEP', changeOperationId: 'operation-1',
         logicalProductIdSnapshot: 'tenka_capacity_6', billingIntervalSnapshot: 'MONTHLY',
+        startedAt: now, createdAt: now, updatedAt: now,
       }),
     }));
     expect(tx.billingAuditLog.create).toHaveBeenCalledWith(expect.objectContaining({
@@ -442,6 +513,7 @@ describe('billing change confirmation', () => {
   it('creates only a deferred final-step attempt from SECOND_STEP_PENDING', async () => {
     const variants = persistedVariants();
     const tx = transaction({
+      billingProviderSubscription: { findFirst: vi.fn().mockResolvedValue({ id: 'source-subscription' }) },
       billingChangeOperation: {
         findUnique: vi.fn(),
         findFirst: vi.fn().mockResolvedValue({
@@ -475,7 +547,28 @@ describe('billing change confirmation', () => {
     expect(tx.billingCheckoutAttempt.create).toHaveBeenCalledWith(expect.objectContaining({
       data: expect.objectContaining({
         purpose: 'PRODUCT_CHANGE_FINAL_STEP', billingIntervalSnapshot: 'ANNUAL',
+        startedAt: now, createdAt: now, updatedAt: now,
       }),
+    }));
+  });
+
+  it('rejects final confirmation after the verified intermediate subscription expires', async () => {
+    const variants = persistedVariants();
+    const tx = transaction({
+      billingChangeOperation: {
+        findFirst: vi.fn().mockResolvedValue({ id: 'operation-1', status: 'SECOND_STEP_PENDING', version: 5,
+          intermediateVariant: variants.intermediateVariant, targetVariant: variants.targetVariant,
+          firstVerification: { providerSubscriptionChainId: 'replacement-chain' },
+        }),
+      },
+    });
+    await expect(confirmBillingChangeFinalStep({
+      operation: { operationId: 'operation-1' }, confirm: { expectedVersion: 5 },
+      idempotencyKey: 'expired-final-0001', actor: { userId: 'user-1', requestId: 'request-1' },
+    }, client(tx))).rejects.toMatchObject({ code: 'BILLING_CHANGE_SOURCE_EXPIRED' });
+    expect(tx.billingCheckoutAttempt.create).not.toHaveBeenCalled();
+    expect(tx.billingProviderSubscription.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ providerSubscriptionChainId: 'replacement-chain' }),
     }));
   });
 });
@@ -627,6 +720,15 @@ describe('abandonBillingChangeOperation', () => {
 });
 
 describe('resolveBillingChangeNextAction', () => {
+  it('distinguishes a confirmed schedule from an unverified final purchase', async () => {
+    const scheduledAt = new Date('2026-11-01T00:00:00Z');
+    const stateClient = { billingChangeOperation: { findFirst: vi.fn().mockResolvedValue({
+      id: 'scheduled', status: 'SCHEDULED', version: 7, scheduledAt, ...persistedVariants(), checkoutAttempts: [],
+    }) } };
+    await expect(resolveBillingChangeOperationState('billing-1', stateClient)).resolves.toMatchObject({
+      nextAction: 'WAIT_FOR_SCHEDULED_EFFECTIVE', activeChangeOperation: { scheduledAt, status: 'SCHEDULED' },
+    });
+  });
   it('never tells a restarted client to repeat a prepared first purchase', async () => {
     const stateClient = {
       billingChangeOperation: { findFirst: vi.fn().mockResolvedValue({

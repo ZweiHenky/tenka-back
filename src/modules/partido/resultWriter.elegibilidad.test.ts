@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+vi.mock('../billing/leaguePlan', () => ({ assertLeaguePlanAccess: vi.fn() }))
 
 const mocks = vi.hoisted(() => ({ recalculate: vi.fn(), sync: vi.fn(), groupBy: vi.fn() }))
 vi.mock('../tabla-posicion/service', () => ({ tablaPosicionService: { recalcular: mocks.recalculate } }))

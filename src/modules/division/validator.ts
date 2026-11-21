@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { premiosSchema } from '../premio/validator';
 import { parseConfiguredRanges } from '../../utils/timeRanges';
 
 /** Days + time range this division plays on ONE court. Absent court = it does not play there. */
@@ -25,6 +26,7 @@ function assertUniqueCourts(
 }
 
 export const createDivisionSchema = z.object({
+  premios: premiosSchema.optional(),
   nombre: z.string().min(1),
   maxEquipos: z.number().int().min(2),
   arbitraje: z.number().min(0).default(0),
@@ -60,6 +62,7 @@ export const createDivisionSchema = z.object({
 });
 
 export const updateDivisionSchema = z.object({
+  premios: premiosSchema.optional(),
   nombre: z.string().min(1).optional(),
   maxEquipos: z.number().int().min(2).optional(),
   arbitraje: z.number().min(0).optional(),

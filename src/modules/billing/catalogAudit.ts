@@ -57,8 +57,8 @@ export function auditCatalogPricingEvidence(
   input: unknown,
 ): { commercialVariantCount: number; physicalProductCount: number; maxAppleVariancePercent: number } {
   const evidence = billingCatalogPricingEvidenceSchema.parse(input);
-  validateCatalogProducts(manifest.products);
-  assertAudit(evidence.catalogVersion === manifest.version, 'La evidencia no corresponde a la version del manifest');
+  validateCatalogProducts(manifest.products, manifest.version);
+  assertAudit(evidence.catalogVersion === (manifest.pricingCatalogVersion ?? manifest.version), 'La evidencia no corresponde a la version del manifest');
   assertAudit(evidence.unresolvedIssues.length === 0, 'La evidencia conserva problemas de precio sin resolver');
   assertAudit(manifest.territories.length === 1 && manifest.territories[0] === 'MX', 'El manifest debe limitarse a Mexico');
 

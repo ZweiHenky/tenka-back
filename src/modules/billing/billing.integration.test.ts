@@ -180,7 +180,7 @@ describe('billing database invariants', () => {
     expect(first).toMatchObject({
       role: 'LIGA',
       revenueCatAppUserId: first.billingAccountId,
-      effectiveCapacity: 1,
+      effectiveCapacity: 5,
       purchasesEnabled: false,
     });
     await expect(prisma.billingAccount.count({ where: { userId } })).resolves.toBe(1);
@@ -446,7 +446,7 @@ describe('billing database invariants', () => {
     await expect(getBillingState(userId)).resolves.toMatchObject({
       billingAccountId: account.id,
       effectiveAccess: 'FREE',
-      effectiveCapacity: 1,
+      effectiveCapacity: 5,
       purchasesEnabled: false,
     });
     await expect(getActiveBillingCatalog('PREVIEW')).resolves.toMatchObject({

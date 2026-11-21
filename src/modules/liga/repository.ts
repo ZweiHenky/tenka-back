@@ -43,7 +43,7 @@ const PUBLIC_LEAGUE_LIST_SELECT = {
   descripcion: true,
   cancha: true,
   ubicacionId: true,
-  ubicacion: { select: { nombreCompleto: true } },
+  ubicacion: { select: { nombreCompleto: true, lat: true, lng: true } },
   divisiones: {
     where: PUBLIC_DIVISION_WHERE,
     select: {

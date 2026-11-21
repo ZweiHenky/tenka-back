@@ -9,6 +9,9 @@ const mocks = vi.hoisted(() => ({
   premioCreate: vi.fn(),
   premioUpdate: vi.fn(),
   premioDelete: vi.fn(),
+  premioFindFirst: vi.fn(),
+  premioFindUnique: vi.fn(),
+  queryRaw: vi.fn(),
   transaction: vi.fn(),
   observe: vi.fn(),
 }));
@@ -67,7 +70,8 @@ describe('premioService public reads', () => {
 
 describe('premioService writes', () => {
   const tx = {
-    premio: { create: mocks.premioCreate, update: mocks.premioUpdate, delete: mocks.premioDelete },
+    $executeRaw: mocks.queryRaw,
+    premio: { create: mocks.premioCreate, update: mocks.premioUpdate, deleteMany: mocks.premioDelete, findFirst: mocks.premioFindFirst, findUnique: mocks.premioFindUnique },
   };
 
   beforeEach(() => {
@@ -76,6 +80,8 @@ describe('premioService writes', () => {
     mocks.divisionFindUnique.mockResolvedValue({ liga: { userId: owner.id } });
     mocks.divisionFindFirst.mockResolvedValue({ id: 'division-1' });
     mocks.findById.mockResolvedValue({ id: 'premio-1', divisionId: 'division-1' });
+    mocks.premioFindFirst.mockResolvedValue(null);
+    mocks.premioFindUnique.mockResolvedValue({ id: 'premio-1', tipo: 'POSICION', posicion: 1, titulo: 'Campeón', monto: null, divisionId: 'division-1' });
   });
 
   it('gates create in the same transaction before writing and preserves the result', async () => {
@@ -98,5 +104,17 @@ describe('premioService writes', () => {
     await premioService.delete('premio-1', owner);
     expect(mocks.observe).toHaveBeenCalledWith(tx, expect.objectContaining({ operation: 'prize.delete', divisionId: 'division-1' }));
     expect(mocks.observe.mock.invocationCallOrder[0]).toBeLessThan(mocks.premioDelete.mock.invocationCallOrder[0]);
+  });
+
+  it('rejects a duplicate place or scorer before writing', async () => {
+    mocks.premioFindFirst.mockResolvedValue({ id: 'other' });
+    await expect(premioService.create({ divisionId: 'division-1', tipo: 'GOLEADOR', posicion: 0, titulo: 'Goleador' }, owner)).rejects.toMatchObject({ statusCode: 422 });
+    expect(mocks.premioCreate).not.toHaveBeenCalled();
+    expect(mocks.queryRaw.mock.invocationCallOrder[0]).toBeLessThan(mocks.premioFindFirst.mock.invocationCallOrder[0]);
+  });
+
+  it('validates partial updates against the persisted prize kind', async () => {
+    await expect(premioService.update('premio-1', { posicion: 0 }, owner)).rejects.toMatchObject({ statusCode: 422 });
+    expect(mocks.premioUpdate).not.toHaveBeenCalled();
   });
 });

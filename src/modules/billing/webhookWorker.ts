@@ -28,7 +28,7 @@ interface ClaimedWebhookEvent {
 }
 
 type RetryKind = 'RETRY' | 'QUARANTINED' | 'DEAD_LETTER';
-type EventScope = 'GOOGLE_RECONCILIATION' | 'TEST_NO_OP';
+type EventScope = 'PROVIDER_RECONCILIATION' | 'TEST_NO_OP';
 
 class WebhookProcessingError extends Error {
   constructor(
@@ -246,10 +246,10 @@ function assertEventScope(payload: ReturnType<typeof parseRedactedRevenueCatWebh
   if (eventEnvironment !== expectedEnvironment) {
     throw new WebhookProcessingError('environment_mismatch', 'QUARANTINED');
   }
-  if (store !== 'PLAY_STORE' && store !== 'GOOGLE_PLAY') {
+  if (store !== 'PLAY_STORE' && store !== 'GOOGLE_PLAY' && !(env.BILLING_AD_FREE_ENABLED && store === 'APP_STORE')) {
     throw new WebhookProcessingError('unsupported_store', 'QUARANTINED');
   }
-  return 'GOOGLE_RECONCILIATION';
+  return 'PROVIDER_RECONCILIATION';
 }
 
 async function processWebhookEvent(

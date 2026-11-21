@@ -33,6 +33,7 @@ const mocks = vi.hoisted(() => ({
   resolveAccountAccessPolicy: vi.fn(),
   observeResourceAccessShadowInTransaction: vi.fn(),
   assignDivisionCapacityInTransaction: vi.fn(),
+  queryRaw: vi.fn(),
 }));
 
 vi.mock('../../config/database', () => ({
@@ -78,6 +79,7 @@ vi.mock('../billing/resourceAccessShadow', () => ({
 vi.mock('../billing/capacityAssignment', () => ({
   assignDivisionCapacityInTransaction: mocks.assignDivisionCapacityInTransaction,
 }));
+vi.mock('../billing/leaguePlan', () => ({ recordCreatedDivision: vi.fn(), assertLeaguePlanAccess: vi.fn(), leaguePlanAccess: vi.fn().mockResolvedValue({ managementAccess: 'FULL', managementReason: 'FREE' }) }));
 
 import { divisionService } from './service';
 import type { AuthenticatedUser } from '../../types/auth';
@@ -95,6 +97,7 @@ const createData = {
 };
 
 const tx = {
+  $executeRaw: mocks.queryRaw,
   liga: { findFirst: mocks.ligaFindFirst, findUnique: mocks.ligaFindUnique },
   ligaCancha: { findFirst: mocks.ligaCanchaFindFirst, findMany: mocks.ligaCanchaFindMany },
   division: { findFirst: mocks.divisionFindFirst, create: mocks.divisionCreate, update: mocks.divisionUpdate },
@@ -142,6 +145,25 @@ describe('consultas privadas optimizadas de división', () => {
   });
 
   describe('horarios por cancha', () => {
+    it('crea sin consultar billing ni consumir slots o grants históricos', async () => {
+      mocks.resolveAccountAccessPolicy.mockRejectedValue(new Error('Historical billing unavailable'));
+      await expect(divisionService.create(createData, owner)).resolves.toMatchObject({ id: 'division-1' });
+      expect(mocks.resolveAccountAccessPolicy).not.toHaveBeenCalled();
+      expect(mocks.ensureInitialFreeManagementGrant).not.toHaveBeenCalled();
+      expect(mocks.assignDivisionCapacityInTransaction).not.toHaveBeenCalled();
+    });
+    it('guarda premios conjuntamente, conserva si se omiten y borra con arreglo vacío', async () => {
+      const premios = [{ tipo: 'GOLEADOR' as const, posicion: 0, titulo: 'Goleador' }];
+      await divisionService.create({ ...createData, premios }, owner);
+      expect(mocks.create).toHaveBeenCalledWith(expect.objectContaining({ premios: { create: premios } }), tx);
+      await divisionService.update('division-1', { premios }, owner);
+      expect(mocks.update).toHaveBeenLastCalledWith('division-1', { premios: { deleteMany: {}, create: premios } }, tx);
+      expect(mocks.queryRaw).toHaveBeenCalledOnce();
+      await divisionService.update('division-1', { nombre: 'Nuevo' }, owner);
+      expect(mocks.update).toHaveBeenLastCalledWith('division-1', { nombre: 'Nuevo' }, tx);
+      await divisionService.update('division-1', { premios: [] }, owner);
+      expect(mocks.update).toHaveBeenLastCalledWith('division-1', { premios: { deleteMany: {}, create: [] } }, tx);
+    });
     const horariosPorCancha = [
       { canchaId: 'court-1', diasPartido: 'lun', horarioPartido: '18:00 - 20:00' },
       { canchaId: 'court-2', diasPartido: 'jue', horarioPartido: '20:00 - 22:00' },
@@ -174,6 +196,7 @@ describe('consultas privadas optimizadas de división', () => {
       await divisionService.create({ ...createData, estadoLigaId: 'estado-1', horariosPorCancha }, owner);
 
       expect(mocks.divisionUpdate.mock.calls[0][0].include).toEqual({
+        premios: { orderBy: { posicion: 'asc' } },
         canchaHorarios: { select: { canchaId: true, diasPartido: true, horarioPartido: true } },
       });
     });

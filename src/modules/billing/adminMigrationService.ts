@@ -66,7 +66,7 @@ function safeTimelineMetadata(action: BillingAuditAction, value: Prisma.JsonValu
   const allowedByAction: Partial<Record<BillingAuditAction, string[]>> = {
     BILLING_MIGRATION_PREPARED: ['divisionCount'],
     BILLING_MIGRATION_ACTIVATED: ['migrationDays', 'capturedDivisions'],
-    BILLING_MIGRATION_FREE_DIVISION_SELECTED: ['selected'],
+    BILLING_MIGRATION_FREE_DIVISION_SELECTED: ['selected', 'changed'],
     BILLING_MIGRATION_PURCHASED: ['paidAccessMaterialized'],
     BILLING_MIGRATION_APPLIED: ['grantCreated', 'paidAtDeadline'],
   };

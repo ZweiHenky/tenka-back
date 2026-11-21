@@ -25,6 +25,7 @@ vi.mock('./catalog', () => ({
 }));
 vi.mock('./periodicReconciliationWorker', () => ({ reconcilePeriodicCandidateNow: mocks.reconcilePeriodicCandidateNow }));
 vi.mock('../../workers/jobSignals', () => ({ signalBackgroundJob: vi.fn() }));
+vi.mock('../../config/logger', () => ({ logger: { warn: vi.fn() } }));
 
 import {
   abandonPreviewBillingCheckout,
@@ -54,6 +55,7 @@ function catalog(purchasesEnabled = true) {
 function transaction() {
   return {
     user: { findUnique: vi.fn().mockResolvedValue({ rol: 'LIGA' }) },
+    billingChangeOperation: { findFirst: vi.fn().mockResolvedValue(null) },
     billingCheckoutAttempt: {
       findUnique: vi.fn().mockResolvedValue(null),
       create: vi.fn().mockResolvedValue({
@@ -91,6 +93,17 @@ function checkoutAttempt(status: 'VERIFICATION_PENDING' | 'VERIFIED') {
   };
 }
 
+it('blocks a new initial checkout while an already-verified change remains scheduled', async () => {
+  const tx = transaction();
+  tx.billingChangeOperation.findFirst.mockResolvedValue({ id: 'scheduled-operation' } as never);
+  mocks.ensureBillingAccount.mockResolvedValue({ id: 'billing-1' });
+  await expect(startBillingCheckout({ checkout: { purchaseSelectionId: 'selection-1', expectedVersion: 3, store: 'GOOGLE' },
+    idempotencyKey: 'new-after-scheduled', actor: { userId: 'user-1', requestId: 'blocked-checkout' },
+  }, { $transaction: (callback: (client: unknown) => unknown) => callback(tx) } as never)).rejects.toMatchObject({ code: 'BILLING_CHANGE_IN_PROGRESS' });
+  expect(tx.billingCheckoutAttempt.create).not.toHaveBeenCalled();
+  expect(tx.billingPurchaseSelection.updateMany).not.toHaveBeenCalled();
+});
+
 function syncClient(attempt: ReturnType<typeof checkoutAttempt> | null) {
   return {
     user: { findUnique: vi.fn().mockResolvedValue({ rol: 'LIGA' }) },
@@ -101,6 +114,23 @@ function syncClient(attempt: ReturnType<typeof checkoutAttempt> | null) {
     },
   } as never;
 }
+
+it('acknowledges a successful SDK report after canonical verification wins the race without reopening the attempt', async () => {
+  const tx = {
+    user: { findUnique: vi.fn().mockResolvedValue({ rol: 'LIGA' }) },
+    billingAccount: { findUnique: vi.fn().mockResolvedValue({ id: 'billing-1' }) },
+    billingCheckoutAttempt: { findFirst: vi.fn().mockResolvedValue(checkoutAttempt('VERIFIED')), update: vi.fn() },
+    billingAuditLog: { findFirst: vi.fn().mockResolvedValue(null), create: vi.fn() },
+    $executeRawUnsafe: vi.fn(),
+  };
+  await expect(reportBillingCheckoutOutcome({ attemptId: 'attempt-1', outcome: { outcome: 'SDK_CONFIRMED' },
+    idempotencyKey: 'late-sdk-success', actor: { userId: 'user-1', requestId: 'late-sdk-report' },
+  }, { $transaction: (callback: (client: unknown) => unknown) => callback(tx) } as never)).resolves.toMatchObject({ status: 'VERIFIED' });
+  expect(tx.billingCheckoutAttempt.update).not.toHaveBeenCalled();
+  expect(tx.billingAuditLog.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({
+    metadataRedacted: expect.objectContaining({ canonicalAlreadyVerified: true }),
+  }) }));
+});
 
 function abandonClient(current: ReturnType<typeof checkoutAttempt>, databaseNow: Date) {
   const projected = { ...current, billingAccountId: 'billing-1', lockedBy: null, leaseUntil: null };

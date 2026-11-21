@@ -5,6 +5,7 @@ import { configureRawQuerySchema } from '../../utils/rawDatabaseSchema';
 import { billingEnvironmentForApp, getActiveBillingCatalog } from './catalog';
 import type { BillingPurchaseSelectionInput } from './purchaseSelectionValidator';
 import { ensureBillingAccount } from './service';
+import { assertCommerceCapacity, assertMonthlyCommerce } from './monthlyCommercePolicy';
 import type { BillingPurchaseSelectionDto } from './types';
 
 interface PurchaseSelectionActor {
@@ -135,6 +136,7 @@ export async function putBillingPurchaseSelection(input: {
   selection: BillingPurchaseSelectionInput;
   actor: PurchaseSelectionActor;
 }, client: PrismaClient = prisma): Promise<BillingPurchaseSelectionDto> {
+  assertMonthlyCommerce(input.selection.billingInterval);
   for (let attempt = 0; attempt < 3; attempt += 1) {
     try {
       return await client.$transaction(async (tx) => {
@@ -145,6 +147,7 @@ export async function putBillingPurchaseSelection(input: {
 
         const catalog = await getActiveBillingCatalog(billingEnvironmentForApp(), tx);
         const target = resolveTarget(catalog, input.selection.logicalProductId, input.selection.billingInterval);
+        assertCommerceCapacity(target.targetCapacity);
         const active = await tx.billingPurchaseSelection.findFirst({
           where: { billingAccountId: account.id, status: { in: ['DRAFT', 'LOCKED'] } },
           select: selectionProjection,

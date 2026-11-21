@@ -5,6 +5,9 @@ vi.mock('../../config/env', () => ({
   env: { BILLING_RESOURCE_ACCESS_SHADOW_ENABLED: true },
 }));
 vi.mock('../../config/logger', () => ({ logger }));
+// These tests isolate historical diagnostics. League-plan authorization has its
+// own mutation/selection matrix in leaguePlan.test.ts.
+vi.mock('./leaguePlan', () => ({ assertLeaguePlanAccess: vi.fn() }));
 
 import { observeResourceAccessShadowInTransaction } from './resourceAccessShadow';
 

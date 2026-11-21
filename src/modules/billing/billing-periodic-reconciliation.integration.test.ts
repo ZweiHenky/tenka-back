@@ -135,7 +135,7 @@ describe('periodic RevenueCat reconciliation database invariants', () => {
     const first = reconcilePeriodicCandidateNow(account.id, 'event-worker-a', prisma, reconcile);
     await providerStarted;
     await expect(reconcilePeriodicCandidateNow(account.id, 'event-worker-b', prisma, reconcile))
-      .resolves.toMatchObject({ kind: 'BUSY', nextDueAt: expect.any(Date) });
+      .resolves.toMatchObject({ kind: 'BUSY', reason: 'PROCESSING', nextDueAt: expect.any(Date) });
     releaseProvider();
     await expect(first).resolves.toMatchObject({ kind: 'SUCCESS' });
   }, 20_000);
@@ -156,7 +156,7 @@ describe('periodic RevenueCat reconciliation database invariants', () => {
       providerCalls += 1;
       throw new Error('provider must not be called');
     });
-    expect(result).toMatchObject({ kind: 'BUSY', nextDueAt: expect.any(Date) });
+    expect(result).toMatchObject({ kind: 'BUSY', reason: 'PROVIDER_BACKOFF', nextDueAt: expect.any(Date) });
     expect(providerCalls).toBe(0);
   }, 20_000);
 });

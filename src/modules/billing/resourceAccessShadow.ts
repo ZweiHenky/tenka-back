@@ -3,6 +3,8 @@ import { prisma } from '../../config/database';
 import { logger } from '../../config/logger';
 import type { Prisma, PrismaClient } from '../../generated/prisma/client';
 import { AppError } from '../../utils/errors';
+import { CAPACITY_BILLING_ENABLED } from '../../utils/managementLimits';
+import { assertLeaguePlanAccess } from './leaguePlan';
 import { wouldAllowManagementCapability, type ManagementCapability } from './resourceAccessPolicy';
 import {
   resolveDivisionAccessShadowInTransaction,
@@ -62,7 +64,8 @@ export async function assertResourceAccessInTransaction(
   tx: Prisma.TransactionClient,
   input: ResourceAccessInput,
 ): Promise<void> {
-  if (!env.BILLING_RESOURCE_ACCESS_ENFORCEMENT_ENABLED) return;
+  await assertLeaguePlanAccess(tx, input);
+  if (!CAPACITY_BILLING_ENABLED || !env.BILLING_RESOURCE_ACCESS_ENFORCEMENT_ENABLED) return;
   const decision = await resolveDecision(tx, input);
   if (!wouldAllowManagementCapability(decision, input.capability)) throw deniedAccessError(decision);
 }
@@ -71,7 +74,8 @@ export async function observeResourceAccessShadowInTransaction(
   tx: Prisma.TransactionClient,
   input: ResourceAccessInput,
 ): Promise<void> {
-  if (env.BILLING_RESOURCE_ACCESS_ENFORCEMENT_ENABLED) {
+  await assertLeaguePlanAccess(tx, input);
+  if (CAPACITY_BILLING_ENABLED && env.BILLING_RESOURCE_ACCESS_ENFORCEMENT_ENABLED) {
     await assertResourceAccessInTransaction(tx, input);
   }
   if (!env.BILLING_RESOURCE_ACCESS_SHADOW_ENABLED) return;
@@ -132,30 +136,8 @@ export async function observeResourceAccessShadow(
   input: Parameters<typeof observeResourceAccessShadowInTransaction>[1],
   client: PrismaClient = prisma,
 ): Promise<void> {
-  if (env.BILLING_RESOURCE_ACCESS_ENFORCEMENT_ENABLED) {
-    throw new AppError(
-      503,
-      'La operación todavía no está preparada para enforcement transaccional',
-      'BILLING_ENFORCEMENT_TRANSACTION_REQUIRED',
-    );
-  }
-  if (!env.BILLING_RESOURCE_ACCESS_SHADOW_ENABLED) return;
-  try {
-    await client.$transaction(
-      (tx) => observeResourceAccessShadowInTransaction(tx, input),
-      { isolationLevel: 'RepeatableRead', maxWait: 5_000, timeout: 15_000 },
-    );
-  } catch (cause) {
-    logger.warn({
-      event: 'billing.resource_access_shadow_decision',
-      operation: input.operation,
-      capability: input.capability,
-      resourceType: input.resourceType ?? (input.divisionId ? 'DIVISION' : 'LEAGUE'),
-      access: 'BLOCKED',
-      reason: 'INVALID_BILLING_EVIDENCE',
-      wouldAllow: false,
-      causeType: cause instanceof Error ? cause.name : typeof cause,
-      causeCode: typeof cause === 'object' && cause !== null && 'code' in cause ? String(cause.code) : undefined,
-    }, 'Resource access shadow transaction failed');
-  }
+  // Authorization must share the functional transaction and account lock.
+  void input;
+  void client;
+  throw new AppError(503, 'Se requiere una transacción para validar el plan', 'BILLING_ENFORCEMENT_TRANSACTION_REQUIRED');
 }

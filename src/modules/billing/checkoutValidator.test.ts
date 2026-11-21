@@ -27,6 +27,15 @@ describe('billing checkout validation', () => {
     expect(() => billingSyncBodySchema.parse({ receipt: 'private' })).toThrow();
   });
 
+  it('accepts only a bounded SDK code without native message or receipt payloads', () => {
+    expect(billingCheckoutOutcomeBodySchema.parse({ outcome: 'CONFIRMATION_AMBIGUOUS', nativeErrorCode: '3' }))
+      .toEqual({ outcome: 'CONFIRMATION_AMBIGUOUS', nativeErrorCode: '3' });
+    for (const nativeErrorCode of ['receipt-secret', '1234', '-1']) {
+      expect(billingCheckoutOutcomeBodySchema.safeParse({ outcome: 'CONFIRMATION_AMBIGUOUS', nativeErrorCode }).success).toBe(false);
+    }
+    expect(billingCheckoutOutcomeBodySchema.safeParse({ outcome: 'CONFIRMATION_AMBIGUOUS', nativeErrorCode: '3', userInfo: {} }).success).toBe(false);
+  });
+
   it('accepts only a positive PostgreSQL integer version for abandonment', () => {
     expect(billingCheckoutAbandonBodySchema.parse({ expectedVersion: 2 })).toEqual({ expectedVersion: 2 });
     for (const expectedVersion of [0, -1, 1.5, Number.MAX_SAFE_INTEGER]) {

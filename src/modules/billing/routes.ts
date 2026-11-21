@@ -1,11 +1,13 @@
 import { Router } from 'express';
 import { requireAuth, requireRole } from '../../middlewares/authMiddleware';
-import { billingSyncLimiter, destructiveOperationLimiter } from '../../middlewares/rateLimits';
+import { billingSyncLimiter, billingCheckoutOutcomeLimiter, destructiveOperationLimiter } from '../../middlewares/rateLimits';
 import { billingController } from './controller';
+import { adFreeRouter } from './adFreeRoutes';
 
 const router = Router();
 
 router.use(requireAuth);
+router.use('/ad-free', adFreeRouter);
 router.get('/admin/operational-control', requireRole('ADMINISTRADOR'), billingController.operationalControl);
 router.put(
   '/admin/operational-control',
@@ -58,7 +60,7 @@ router.post('/checkout-attempts', requireRole('LIGA'), billingSyncLimiter, billi
 router.post(
   '/checkout-attempts/:attemptId/outcome',
   requireRole('LIGA'),
-  billingSyncLimiter,
+  billingCheckoutOutcomeLimiter,
   billingController.checkoutOutcome,
 );
 router.post(

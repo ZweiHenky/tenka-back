@@ -4,6 +4,8 @@ The API keeps PostgreSQL as the source of truth for all job schedules. Enqueue p
 
 Each processor is single-flight, claims rows with `FOR UPDATE SKIP LOCKED`, preserves leases and retry backoff, and schedules its next timer from the database `nextDueAt`. There is no fixed polling interval.
 
+Scheduled Google product changes have a dedicated `billing-change-followup` queue on `BillingChangeOperation`. It runs with RevenueCat enabled even when broad periodic reconciliation is disabled: first check is the effective date plus 30 seconds, unresolved work retries no sooner than five minutes and respects provider backoff. It reuses the account reconciliation lease, does not reopen Google Play, and clears the operation's followup fields on terminal completion. Expired target transaction/period evidence may complete bookkeeping without regranting expired access. Maintenance caps this queue at ten batches.
+
 ## Railway
 
 The API service runs `pnpm start` as before. Add a separate Railway Cron service using the same image and environment:

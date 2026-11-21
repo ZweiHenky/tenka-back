@@ -3,6 +3,7 @@ import type { UserRole } from '../../types/auth';
 import { resolvePaidAccessShadowInTransaction, type PaidAccessShadowResult } from './paidAccessShadow';
 import { acquireBillingAccountLock } from './service';
 import { currentBillingEnvironment } from './migrationLifecycleService';
+import { permitsPurchasedMigrationFallback } from './migrationFallbackPolicy';
 
 export type ManagementAccess = 'FULL' | 'LIMITED_SETUP' | 'READ_ONLY' | 'BLOCKED';
 export type ManagementReason =
@@ -91,7 +92,7 @@ async function ownerContext(
       freeGrants: {
         where: { endedAt: null },
         take: 2,
-        select: { divisionId: true },
+        select: { divisionId: true, divisionIdSnapshot: true, source: true, grantedAt: true },
       },
       migrationAccess: {
         select: {
@@ -144,12 +145,19 @@ async function ownerContext(
       migrationPaused,
     };
   }
+  const paid = await resolvePaidAccessShadowInTransaction(account.id, tx);
+  const fallback = account.freeGrants[0];
+  const migrationDivisionIds = new Set(account.migrationAccess?.divisions.flatMap(({ divisionId }) => divisionId ? [divisionId] : []) ?? []);
+  const conflictingMigrationGrant = Boolean(migrationOverlayActive && fallback && !permitsPurchasedMigrationFallback({
+    migrationStatus: account.migrationAccess!.status, activatedAt: account.migrationAccess!.activatedAt,
+    now, paid, grant: fallback, capturedDivisionIds: migrationDivisionIds,
+  }));
   return {
     ownerRole: owner?.rol ?? null,
     activeFreeDivisionId: account.freeGrants[0]?.divisionId ?? null,
-    paid: await resolvePaidAccessShadowInTransaction(account.id, tx),
+    paid: conflictingMigrationGrant ? { state: 'BLOCKED', reason: 'migration_conflicting_free_grant' } : paid,
     migrationPrepared: account.migrationAccess?.status === 'PREPARED',
-    migrationDivisionIds: new Set(account.migrationAccess?.divisions.flatMap(({ divisionId }) => divisionId ? [divisionId] : []) ?? []),
+    migrationDivisionIds,
     migrationOverlayActive,
     migrationDeadline: account.migrationAccess?.deadline ?? null,
     migrationPaused,

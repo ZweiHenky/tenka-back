@@ -8,6 +8,7 @@ async function main() {
   await prisma.categoria.createMany({
     data: [
       { nombre: 'LIBRE' },
+      { nombre: 'ABIERTA' },
       { nombre: 'VARONIL' },
       { nombre: 'FEMENIL' },
       { nombre: 'INFANTIL' },

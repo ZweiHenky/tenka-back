@@ -76,6 +76,8 @@ const backendEnvSchema = z.object({
   PROVIDER_TIMEOUT_MS: z.coerce.number().int().min(500).max(30000).default(5000),
   SHUTDOWN_GRACE_MS: z.coerce.number().int().min(1000).max(30000).default(10000),
   BILLING_REVENUECAT_ENABLED: booleanFlag,
+  BILLING_AD_FREE_ENABLED: booleanFlag,
+  BILLING_AD_FREE_PURCHASES_ENABLED: booleanFlag,
   BILLING_PERIODIC_RECONCILIATION_ENABLED: booleanFlag,
   BILLING_EFFECTIVE_ACCESS_MATERIALIZATION_ENABLED: booleanFlag,
   BILLING_PAID_ACCESS_SHADOW_ENABLED: booleanFlag,
@@ -174,6 +176,12 @@ const backendEnvSchema = z.object({
       path: ['BILLING_PERIODIC_RECONCILIATION_ENABLED'],
       message: 'requires BILLING_REVENUECAT_ENABLED=true',
     });
+  }
+  if (values.BILLING_AD_FREE_ENABLED && (!values.BILLING_REVENUECAT_ENABLED || !values.BILLING_PERIODIC_RECONCILIATION_ENABLED)) {
+    context.addIssue({ code: 'custom', path: ['BILLING_AD_FREE_ENABLED'], message: 'requires RevenueCat and periodic reconciliation enabled' });
+  }
+  if (values.BILLING_AD_FREE_PURCHASES_ENABLED && !values.BILLING_AD_FREE_ENABLED) {
+    context.addIssue({ code: 'custom', path: ['BILLING_AD_FREE_PURCHASES_ENABLED'], message: 'requires BILLING_AD_FREE_ENABLED=true and completed store setup' });
   }
   if (values.BILLING_EFFECTIVE_ACCESS_MATERIALIZATION_ENABLED && !values.BILLING_REVENUECAT_ENABLED) {
     context.addIssue({

@@ -8,6 +8,7 @@ import { billingEnvironmentForApp, getActiveBillingCatalog } from './catalog';
 import { resolvePaidAccessShadowInTransaction } from './paidAccessShadow';
 import { acquireBillingAccountLock, ensureBillingAccount } from './service';
 import { signalBackgroundJob } from '../../workers/jobSignals';
+import { assertCommerceCapacity, assertMonthlyCommerce } from './monthlyCommercePolicy';
 import type {
   BillingChangeConfirmBody,
   BillingChangeFinalStepConfirmBody,
@@ -25,6 +26,7 @@ export type BillingChangePreviewReason =
   | 'EVIDENCE_INVALID'
   | 'CURRENT_VARIANT_UNKNOWN'
   | 'UNSUPPORTED_STORE'
+  | 'GOOGLE_DEFERRED_SAME_PRODUCT_UNSUPPORTED'
   | 'NO_CHANGE';
 
 export interface BillingChangePreviewDto {
@@ -37,6 +39,7 @@ export interface BillingChangePreviewDto {
   direction: BillingChangeDirection | null;
   timing: BillingChangeTiming | null;
   requiresRenewalSelection: boolean;
+  assignedDivisionIds?: string[];
   firstStep: BillingChangeVariantDto | null;
   operationId: string | null;
   operationStatus: BillingChangeOperationStatus | null;
@@ -65,6 +68,7 @@ function previewFingerprint(preview: Omit<BillingChangePreviewDto, 'previewFinge
     direction: preview.direction,
     timing: preview.timing,
     requiresRenewalSelection: preview.requiresRenewalSelection,
+    ...(preview.assignedDivisionIds ? { assignedDivisionIds: preview.assignedDivisionIds } : {}),
   });
 }
 
@@ -171,6 +175,7 @@ type AuthoritativeChange = {
   sourceProduct: BillingCatalogProductInput | null;
   intermediateProduct: BillingCatalogProductInput | null;
   targetProduct: BillingCatalogProductInput;
+  sourceBillingPeriodId?: string;
 };
 
 async function authoritativeBillingChange(
@@ -178,6 +183,7 @@ async function authoritativeBillingChange(
   accountId: string,
   change: BillingChangePreviewBody,
 ): Promise<AuthoritativeChange> {
+    assertMonthlyCommerce(change.billingInterval);
     const catalog = await getActiveBillingCatalog(billingEnvironmentForApp(), tx);
     if (!catalog.available || !catalog.release) {
       throw new AppError(503, 'El catálogo de billing no está disponible', 'BILLING_CATALOG_UNAVAILABLE');
@@ -199,11 +205,14 @@ async function authoritativeBillingChange(
       },
       orderBy: [{ effectiveStart: 'desc' }, { id: 'desc' }],
       select: {
+        id: true,
         primaryProviderPeriod: {
           select: {
             store: true,
             storeEnvironment: true,
             billingInterval: true,
+            storeProductId: true,
+            basePlanId: true,
             subscription: {
               select: {
                 providerSubscriptionChainId: true,
@@ -231,6 +240,7 @@ async function authoritativeBillingChange(
     if (!target) {
       throw new AppError(503, 'La variante de cambio no está disponible', 'BILLING_CHANGE_VARIANT_UNAVAILABLE');
     }
+    assertCommerceCapacity(target.capacity);
     const unavailable = (preview: BillingChangePreviewDto): AuthoritativeChange => ({
       preview, providerSubscriptionChainId: subscription?.providerSubscriptionChainId ?? null,
       catalogReleaseId: catalog.release!.id, sourceProduct: null, intermediateProduct: null, targetProduct: target,
@@ -244,10 +254,13 @@ async function authoritativeBillingChange(
     const currentProduct = catalog.release.products.find((product) =>
       product.store === store
       && product.capacity === paid.capacity
-      && product.billingInterval === period.primaryProviderPeriod.billingInterval);
+      && product.billingInterval === period.primaryProviderPeriod.billingInterval
+      && product.storeProductId === period.primaryProviderPeriod.storeProductId
+      && product.basePlanId === period.primaryProviderPeriod.basePlanId);
     if (!currentProduct) return unavailable(ineligible(store, variantDto(target), 'CURRENT_VARIANT_UNKNOWN'));
 
     const current = variantDto(currentProduct);
+    assertMonthlyCommerce(current.billingInterval, target.billingInterval);
     const targetVariant = variantDto(target);
     const { direction, timing } = classifyBillingChange(
       store,
@@ -255,6 +268,9 @@ async function authoritativeBillingChange(
       { capacity: target.capacity, billingInterval: target.billingInterval },
     );
     if (timing === null) return unavailable(ineligible(store, targetVariant, 'NO_CHANGE', current));
+    if (store === 'GOOGLE' && timing === 'DEFERRED' && currentProduct.storeProductId === target.storeProductId) {
+      return unavailable(ineligible(store, targetVariant, 'GOOGLE_DEFERRED_SAME_PRODUCT_UNSUPPORTED', current));
+    }
 
     const assignedCount = paid.assignments.filter(({ divisionId }) => divisionId !== null).length;
     const requiresRenewalSelection = direction === 'DOWNGRADE' && target.capacity < assignedCount;
@@ -271,9 +287,12 @@ async function authoritativeBillingChange(
       }
       firstStep = variantDto(intermediate);
       intermediateProduct = intermediate;
+      if (intermediate.storeProductId === target.storeProductId) {
+        return unavailable(ineligible(store, targetVariant, 'GOOGLE_DEFERRED_SAME_PRODUCT_UNSUPPORTED', current));
+      }
     }
 
-    if (timing === 'TWO_STEP') {
+    {
       const active = await tx.billingChangeOperation.findFirst({
         where: {
           billingAccountId: accountId,
@@ -295,6 +314,7 @@ async function authoritativeBillingChange(
       direction,
       timing,
       requiresRenewalSelection,
+      ...(direction === 'DOWNGRADE' ? { assignedDivisionIds: paid.assignments.flatMap(({ divisionId }) => divisionId ? [divisionId] : []).sort() } : {}),
       firstStep,
       operationId: null,
       operationStatus: null,
@@ -306,6 +326,7 @@ async function authoritativeBillingChange(
       sourceProduct: currentProduct,
       intermediateProduct,
       targetProduct: target,
+      sourceBillingPeriodId: period.id,
     };
 }
 
@@ -394,6 +415,7 @@ function changeAttemptData(
     revenueCatProductIdentifierSnapshot: product.revenueCatProductIdentifier,
     idempotencyKey: input.idempotencyKey,
     requestFingerprint: input.requestFingerprint, startedAt: input.now, nextVerificationAt: input.verificationAt,
+    createdAt: input.now, updatedAt: input.now,
   };
 }
 
@@ -410,9 +432,10 @@ export async function confirmBillingChange(
     const prior = await tx.billingChangeOperation.findUnique({
       where: { billingAccountId_idempotencyKey: { billingAccountId: account.id, idempotencyKey: input.idempotencyKey } },
       select: {
-        id: true, status: true, version: true, requestFingerprint: true,
+        id: true, type: true, status: true, version: true, requestFingerprint: true,
         sourceVariant: { select: { id: true, logicalProductId: true, billingInterval: true, capacity: true, storeProductId: true } },
         intermediateVariant: { select: { id: true, logicalProductId: true, billingInterval: true, capacity: true, storeProductId: true } },
+        targetVariant: { select: { billingInterval: true, capacity: true } },
         checkoutAttempts: {
           where: { purpose: 'PRODUCT_CHANGE_FIRST_STEP' }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], take: 1,
           select: changeAttemptProjection,
@@ -423,11 +446,14 @@ export async function confirmBillingChange(
       if (prior.requestFingerprint !== requestFingerprint || !prior.checkoutAttempts[0]) {
         throw new ConflictError('Idempotency-Key ya fue utilizada con otra solicitud');
       }
+      assertMonthlyCommerce(prior.sourceVariant.billingInterval, prior.intermediateVariant.billingInterval, prior.targetVariant?.billingInterval);
+      assertCommerceCapacity(prior.intermediateVariant.capacity);
+      assertCommerceCapacity(prior.targetVariant.capacity);
       return {
         operation: { id: prior.id, status: prior.status, version: prior.version },
         attempt: changeAttemptDto(prior.checkoutAttempts[0]),
         instruction: {
-          step: 'FIRST', replacementMode: 'CHARGE_PRORATED_PRICE',
+          step: 'FIRST', replacementMode: prior.type === 'GOOGLE_CAPACITY_CHANGE' && prior.intermediateVariant.capacity < prior.sourceVariant.capacity ? 'DEFERRED' : 'CHARGE_PRORATED_PRICE',
           sourceVariant: variantDto(prior.sourceVariant), targetVariant: variantDto(prior.intermediateVariant),
         },
       };
@@ -439,15 +465,26 @@ export async function confirmBillingChange(
     if (!requestedTarget) throw new AppError(409, 'La vista previa ya no es válida', 'BILLING_CHANGE_PREVIEW_STALE');
     const authoritative = await authoritativeBillingChange(tx, account.id, requestedTarget);
     const { preview } = authoritative;
-    if (!preview.eligible || preview.store !== 'GOOGLE' || preview.timing !== 'TWO_STEP'
-      || preview.direction !== 'UPGRADE' || !authoritative.sourceProduct || !authoritative.intermediateProduct
+    const single = preview.current?.billingInterval === preview.target.billingInterval && preview.direction !== 'SAME';
+    if (!preview.eligible || preview.store !== 'GOOGLE' || (!single && preview.timing !== 'TWO_STEP')
+      || !authoritative.sourceProduct || (!single && !authoritative.intermediateProduct)
       || !authoritative.providerSubscriptionChainId) {
-      throw new AppError(422, 'Solo está soportado el cambio explícito Google de dos pasos', 'BILLING_CHANGE_UNSUPPORTED');
+      throw new AppError(422, 'Este cambio todavía no está disponible', 'BILLING_CHANGE_UNSUPPORTED');
     }
     if (preview.target.variantId !== input.confirm.targetVariantId
       || preview.current?.variantId !== input.confirm.expectedSourceVariantId
       || preview.previewFingerprint !== input.confirm.previewFingerprint) {
       throw new AppError(409, 'La vista previa cambió; vuelve a confirmarla', 'BILLING_CHANGE_PREVIEW_STALE');
+    }
+    const firstProduct = single ? authoritative.targetProduct : authoritative.intermediateProduct!;
+    const downgrade = single && preview.direction === 'DOWNGRADE';
+    const assigned = preview.assignedDivisionIds ?? [];
+    const renewalDivisionIds = downgrade ? input.confirm.renewalDivisionIds ?? (preview.requiresRenewalSelection ? [] : assigned) : [];
+    if ((downgrade && (renewalDivisionIds.length !== Math.min(assigned.length, preview.target.capacity)
+      || new Set(renewalDivisionIds).size !== renewalDivisionIds.length
+      || renewalDivisionIds.some((id) => !assigned.includes(id))))
+      || (!downgrade && input.confirm.renewalDivisionIds?.length)) {
+      throw new AppError(422, 'Elige las divisiones que conservarás al renovar', 'BILLING_RENEWAL_SELECTION_REQUIRED');
     }
     const [{ now, verificationAt }] = await tx.$queryRaw<Array<{ now: Date; verificationAt: Date }>>`
       SELECT NOW() AS now, NOW() + INTERVAL '5 minutes' AS "verificationAt"
@@ -456,15 +493,20 @@ export async function confirmBillingChange(
       data: {
         billingAccountId: account.id, providerSubscriptionChainId: authoritative.providerSubscriptionChainId,
         store: 'GOOGLE', idempotencyKey: input.idempotencyKey, requestFingerprint,
-        type: 'GOOGLE_TWO_STEP', status: 'FIRST_PURCHASE_PENDING',
+        type: single ? 'GOOGLE_CAPACITY_CHANGE' : 'GOOGLE_TWO_STEP', status: 'FIRST_PURCHASE_PENDING',
         sourceVariantId: variantId(authoritative.sourceProduct),
-        intermediateVariantId: variantId(authoritative.intermediateProduct),
+        intermediateVariantId: variantId(firstProduct),
         targetVariantId: variantId(authoritative.targetProduct),
+        sourceBillingPeriodId: single ? authoritative.sourceBillingPeriodId : null,
+        renewalDivisionIds,
+        // Use the same millisecond-precision database timestamp as the attempt.
+        // A default timestamp can round up beyond the Date returned by SELECT NOW().
+        createdAt: now, updatedAt: now,
       },
       select: { id: true, status: true, version: true },
     });
     const attempt = await tx.billingCheckoutAttempt.create({
-      data: changeAttemptData(authoritative.intermediateProduct, authoritative.catalogReleaseId, 'PRODUCT_CHANGE_FIRST_STEP', {
+      data: changeAttemptData(firstProduct, authoritative.catalogReleaseId, 'PRODUCT_CHANGE_FIRST_STEP', {
         accountId: account.id, operationId: operation.id, idempotencyKey: input.idempotencyKey,
         requestFingerprint, now, verificationAt,
       }),
@@ -478,9 +520,9 @@ export async function confirmBillingChange(
         requestId: input.actor.requestId, idempotencyKey: input.idempotencyKey,
         requestFingerprint,
         metadataRedacted: {
-          store: 'GOOGLE', type: 'GOOGLE_TWO_STEP', status: operation.status,
+          store: 'GOOGLE', type: single ? 'GOOGLE_CAPACITY_CHANGE' : 'GOOGLE_TWO_STEP', status: operation.status,
           sourceVariantId: variantId(authoritative.sourceProduct),
-          intermediateVariantId: variantId(authoritative.intermediateProduct),
+          intermediateVariantId: variantId(firstProduct),
           targetVariantId: variantId(authoritative.targetProduct),
         } satisfies Prisma.InputJsonObject,
       },
@@ -494,9 +536,9 @@ export async function confirmBillingChange(
         requestFingerprint,
         metadataRedacted: {
           purpose: 'PRODUCT_CHANGE_FIRST_STEP', changeOperationId: operation.id,
-          logicalProductId: authoritative.intermediateProduct.logicalProductId,
-          billingInterval: authoritative.intermediateProduct.billingInterval,
-          targetCapacity: authoritative.intermediateProduct.capacity,
+          logicalProductId: firstProduct.logicalProductId,
+          billingInterval: firstProduct.billingInterval,
+          targetCapacity: firstProduct.capacity,
         } satisfies Prisma.InputJsonObject,
       },
     });
@@ -504,8 +546,8 @@ export async function confirmBillingChange(
       operation,
       attempt: changeAttemptDto(attempt),
       instruction: {
-        step: 'FIRST', replacementMode: 'CHARGE_PRORATED_PRICE',
-        sourceVariant: preview.current, targetVariant: preview.firstStep,
+        step: 'FIRST', replacementMode: downgrade ? 'DEFERRED' : 'CHARGE_PRORATED_PRICE',
+        sourceVariant: preview.current, targetVariant: single ? preview.target : preview.firstStep,
       },
     } as BillingChangeConfirmResult;
   }, 'BILLING_CHANGE_OPERATION_CHANGED', 'La operación de cambio cambió; vuelve a cargarla');
@@ -543,6 +585,8 @@ export async function confirmBillingChangeFinalStep(
         || replay.purpose !== 'PRODUCT_CHANGE_FINAL_STEP' || !replay.changeOperation) {
         throw new ConflictError('Idempotency-Key ya fue utilizada con otra solicitud');
       }
+      assertMonthlyCommerce(replay.changeOperation.intermediateVariant.billingInterval, replay.changeOperation.targetVariant.billingInterval);
+      assertCommerceCapacity(replay.changeOperation.targetVariant.capacity);
       return {
         operation: { id: replay.changeOperation.id, status: replay.changeOperation.status, version: replay.changeOperation.version },
         attempt: changeAttemptDto(replay),
@@ -558,15 +602,37 @@ export async function confirmBillingChangeFinalStep(
       select: {
         id: true, status: true, version: true,
         intermediateVariant: true, targetVariant: true,
+        providerSubscriptionChainId: true,
+        firstVerification: { select: { providerSubscriptionChainId: true } },
       },
     });
     if (!operation) throw new NotFoundError('Operación de cambio');
+    assertMonthlyCommerce(operation.intermediateVariant.billingInterval, operation.targetVariant.billingInterval);
+    assertCommerceCapacity(operation.targetVariant.capacity);
     if (operation.status !== 'SECOND_STEP_PENDING' || operation.version !== input.confirm.expectedVersion) {
       throw new AppError(409, 'La operación de cambio cambió; vuelve a cargarla', 'BILLING_CHANGE_OPERATION_CHANGED');
+    }
+    if (operation.intermediateVariant.storeProductId === operation.targetVariant.storeProductId) {
+      throw new AppError(422, 'Google Play no permite DEFERRED entre base plans del mismo producto', 'BILLING_CHANGE_DEFERRED_UNSUPPORTED');
     }
     const [{ now, verificationAt }] = await tx.$queryRaw<Array<{ now: Date; verificationAt: Date }>>`
       SELECT NOW() AS now, NOW() + INTERVAL '5 minutes' AS "verificationAt"
     `;
+    const source = await tx.billingProviderSubscription.findFirst({
+      where: {
+        providerSubscriptionChainId: operation.firstVerification?.providerSubscriptionChainId ?? operation.providerSubscriptionChainId,
+        chain: { billingAccountId: account.id, store: 'GOOGLE' }, store: 'GOOGLE',
+        storeEnvironment: env.APP_ENV === 'production' ? 'PRODUCTION' : 'SANDBOX',
+        ownershipType: 'PURCHASED', entitlementActive: true, canonicalEvidenceReference: { not: null },
+        providerAccessEndsAt: { gt: now },
+        currentLogicalProductId: operation.intermediateVariant.logicalProductId,
+        currentStoreProductId: operation.intermediateVariant.storeProductId,
+        currentBasePlanId: operation.intermediateVariant.basePlanId,
+        currentCapacity: operation.intermediateVariant.capacity,
+        currentBillingInterval: operation.intermediateVariant.billingInterval,
+      }, select: { id: true },
+    });
+    if (!source) throw new AppError(409, 'El plan intermedio ya no está activo; actualiza el estado', 'BILLING_CHANGE_SOURCE_EXPIRED');
     const attempt = await tx.billingCheckoutAttempt.create({
       data: changeAttemptData(operation.targetVariant, operation.targetVariant.catalogReleaseId, 'PRODUCT_CHANGE_FINAL_STEP', {
         accountId: account.id, operationId: operation.id, idempotencyKey: input.idempotencyKey,

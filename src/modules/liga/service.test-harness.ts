@@ -38,6 +38,7 @@ const mocks = vi.hoisted(() => ({
   assertMigrationAllowsResourceCreation: vi.fn(),
   closeFreeManagementGrantForDeletedResource: vi.fn(),
   resourceAccessObserveInTransaction: vi.fn(),
+  adFreeCoverage: vi.fn(),
 }));
 
 vi.mock('./repository', () => ({
@@ -56,6 +57,9 @@ vi.mock('./repository', () => ({
     delete: mocks.delete,
   },
 }));
+
+vi.mock('../billing/adFreeService', () => ({ getAdFreeCoverageForOwner: mocks.adFreeCoverage }));
+vi.mock('../billing/leaguePlan', () => ({ recordCreatedLeague: vi.fn(), leaguePlanAccess: vi.fn().mockResolvedValue({ managementAccess: 'FULL', managementReason: 'FREE' }) }));
 
 vi.mock('../../config/database', () => ({
   prisma: {

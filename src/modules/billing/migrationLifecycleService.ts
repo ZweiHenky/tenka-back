@@ -12,6 +12,7 @@ import {
 } from './migrationActivationReviewService';
 import { acquireBillingAccountLock } from './service';
 import { resolvePaidAccessShadowInTransaction } from './paidAccessShadow';
+import { permitsPurchasedMigrationFallback } from './migrationFallbackPolicy';
 
 const MIGRATION_DAYS = 30;
 
@@ -221,6 +222,7 @@ export async function selectMigrationFreeDivision(input: {
   requestId: string;
 }, client: PrismaClient = prisma) {
   return client.$transaction(async (tx) => {
+    await configureRawQuerySchema(tx);
     const account = await tx.billingAccount.findUnique({ where: { userId: input.userId }, select: { id: true } });
     if (!account) throw new NotFoundError('Cuenta de billing');
     await acquireBillingAccountLock(tx, account.id);
@@ -231,12 +233,14 @@ export async function selectMigrationFreeDivision(input: {
     if (!migration || !['SELECTION_REQUIRED', 'SELECTED', 'PURCHASED'].includes(migration.status)) {
       throw new AppError(409, 'La selección migratoria no está disponible', 'BILLING_MIGRATION_SELECTION_UNAVAILABLE');
     }
-    if (migration.selectedFreeDivisionIdSnapshot) {
-      if (migration.selectedFreeDivisionIdSnapshot === input.divisionIdSnapshot) {
-        const { divisions: _divisions, ...migrationRecord } = migration;
-        return migrationRecord;
-      }
-      throw new ConflictError('La división gratuita de transición ya fue seleccionada');
+    const [{ now }] = await tx.$queryRaw<Array<{ now: Date }>>`SELECT NOW() AS now`;
+    const pause = await tx.billingOperationalPause.findFirst({
+      where: { environment: currentBillingEnvironment(), endedAt: null }, select: { startedAt: true },
+    });
+    const paused = pause && migration.deadline && migration.activatedAt
+      && pause.startedAt < migration.deadline && now >= migration.activatedAt;
+    if (!migration.deadline || migration.appliedAt || (migration.deadline <= now && !paused)) {
+      throw new AppError(409, 'El plazo para elegir tu división gratuita terminó', 'BILLING_MIGRATION_SELECTION_UNAVAILABLE');
     }
     const captured = migration.divisions[0];
     if (!captured?.divisionId) throw new AppError(422, 'La división seleccionada ya no está disponible', 'BILLING_MIGRATION_DIVISION_INVALID');
@@ -245,6 +249,10 @@ export async function selectMigrationFreeDivision(input: {
       select: { id: true },
     });
     if (!live) throw new AppError(422, 'La división seleccionada ya no pertenece a la cuenta', 'BILLING_MIGRATION_DIVISION_INVALID');
+    if (migration.selectedFreeDivisionIdSnapshot === input.divisionIdSnapshot) {
+      const { divisions: _divisions, ...migrationRecord } = migration;
+      return migrationRecord;
+    }
     const updated = await tx.billingMigrationAccess.update({
       where: { id: migration.id },
       data: {
@@ -255,7 +263,7 @@ export async function selectMigrationFreeDivision(input: {
     await audit(tx, {
       action: 'BILLING_MIGRATION_FREE_DIVISION_SELECTED', migrationId: migration.id,
       actorType: 'USER', actorUserIdSnapshot: input.userId, requestId: input.requestId,
-      metadata: { selected: true },
+      metadata: { selected: true, changed: migration.selectedFreeDivisionIdSnapshot !== null },
     });
     return updated;
   }, { isolationLevel: 'Serializable', maxWait: 5_000, timeout: 30_000 });
@@ -312,9 +320,22 @@ export async function applyExpiredBillingMigrationInTransaction(
       });
       if (!division) continue;
       const activeGrant = await tx.freeManagementGrant.findFirst({
-        where: { billingAccountId: migration.billingAccountId, endedAt: null }, select: { id: true },
+        where: { billingAccountId: migration.billingAccountId, endedAt: null },
       });
-      if (!activeGrant) {
+      const replaceFallback = activeGrant && snapshot.divisionIdSnapshot === migration.selectedFreeDivisionIdSnapshot
+        && activeGrant.divisionIdSnapshot !== snapshot.divisionIdSnapshot
+        && permitsPurchasedMigrationFallback({
+          migrationStatus: migration.status, activatedAt: migration.activatedAt, now: input.now, paid,
+          capturedDivisionIds: new Set(migration.divisions.flatMap(({ divisionId }) => divisionId ? [divisionId] : [])),
+          grant: activeGrant,
+        });
+      if (replaceFallback) {
+        await tx.freeManagementGrant.update({
+          where: { id: activeGrant.id },
+          data: { endedAt: input.now, endReason: 'MIGRATION_SELECTION_REPLACED' },
+        });
+      }
+      if (!activeGrant || replaceFallback) {
         await tx.freeManagementGrant.create({
           data: {
             userId: migration.billingAccount.userId,

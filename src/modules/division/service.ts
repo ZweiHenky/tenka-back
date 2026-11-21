@@ -4,6 +4,8 @@ import { campeonRepository } from '../campeon/repository';
 import { divisionRepository } from './repository';
 import type { DivisionEntity } from './entity';
 import { prisma } from '../../config/database';
+import { lockDivisionPrizes, prizeNestedWrite } from '../premio/write';
+import type { PremioInput } from '../premio/validator';
 import type { AuthenticatedUser } from '../../types/auth';
 import { isAdmin } from '../../utils/authorization';
 import { visibleDivisionWhere } from '../../utils/divisionVisibility';
@@ -23,6 +25,8 @@ import { observeResourceAccessShadowInTransaction } from '../billing/resourceAcc
 import { assignDivisionCapacityInTransaction } from '../billing/capacityAssignment';
 import { env } from '../../config/env';
 import { resolveDivisionAccessShadowInTransaction } from '../billing/resourceAccessResolver';
+import { assertLeaguePlanAccess, leaguePlanAccess, managementAccessForPlan, recordCreatedDivision, resolveLeaguePlan } from '../billing/leaguePlan';
+import { CAPACITY_BILLING_ENABLED } from '../../utils/managementLimits';
 
 async function assertLigaOwner(ligaId: string, actor: AuthenticatedUser): Promise<{ id: string; userId: string }> {
   const liga = await prisma.liga.findFirst({
@@ -122,48 +126,38 @@ export const divisionService = {
     const division = await prisma.division.findFirst({
       where: { id, ...visibleDivisionWhere(actor) },
       include: {
+        premios: { orderBy: { posicion: 'asc' } },
         liga: { select: { id: true, nombre: true, logo: true } },
         estadoLiga: { select: { id: true, nombre: true } },
         canchaHorarios: { select: { canchaId: true, diasPartido: true, horarioPartido: true } },
       },
     }) as DivisionEntity | null;
     if (!division) throw new NotFoundError('Division');
-    const exposesManagement = env.BILLING_RESOURCE_ACCESS_ENFORCEMENT_ENABLED && actor
+    const exposesManagement = actor
       && (actor.rol === 'ADMINISTRADOR' || actor.id === (await prisma.liga.findUnique({
         where: { id: division.ligaId }, select: { userId: true },
       }))?.userId);
     if (exposesManagement && actor) {
-      const decision = await prisma.$transaction((tx) => resolveDivisionAccessShadowInTransaction(tx, {
-        divisionId: id,
-        actor,
-      }));
-      return {
-        ...division, managementAccess: decision.access, managementReason: decision.reason,
-        migrationOverlayActive: decision.migrationOverlayActive,
-        migrationDeadline: decision.migrationDeadline,
-        migrationPaused: decision.migrationPaused,
-      };
+      const owner = await prisma.liga.findUniqueOrThrow({ where: { id: division.ligaId }, select: { userId: true } });
+      const access = actor.rol === 'ADMINISTRADOR' ? { managementAccess: 'FULL' as const, managementReason: 'ADMIN' }
+        : await prisma.$transaction((tx) => leaguePlanAccess(tx, owner.userId, division.ligaId, id));
+      return { ...division, ...access };
     }
     return division;
   },
 
   async listByLiga(ligaId: string, actor?: AuthenticatedUser): Promise<DivisionEntity[]> {
     const divisions = await prisma.division.findMany({ where: { ligaId, ...visibleDivisionWhere(actor) }, orderBy: { createdAt: 'desc' } }) as DivisionEntity[];
-    if (!env.BILLING_RESOURCE_ACCESS_ENFORCEMENT_ENABLED || !actor) return divisions;
+    if (!actor) return divisions;
     const league = await prisma.liga.findUnique({ where: { id: ligaId }, select: { userId: true } });
     if (!league || (actor.rol !== 'ADMINISTRADOR' && actor.id !== league.userId)) return divisions;
     return prisma.$transaction(async (tx) => {
-      const result: DivisionEntity[] = [];
-      for (const division of divisions) {
-        const decision = await resolveDivisionAccessShadowInTransaction(tx, { divisionId: division.id, actor });
-        result.push({
-          ...division, managementAccess: decision.access, managementReason: decision.reason,
-          migrationOverlayActive: decision.migrationOverlayActive,
-          migrationDeadline: decision.migrationDeadline,
-          migrationPaused: decision.migrationPaused,
-        });
-      }
-      return result;
+      const plan = actor.rol === 'ADMINISTRADOR' ? null : await resolveLeaguePlan(league.userId, tx);
+      return divisions.map((division) => {
+        const access = actor.rol === 'ADMINISTRADOR' ? { managementAccess: 'FULL' as const, managementReason: 'ADMIN' }
+          : managementAccessForPlan(plan!, ligaId, division.id);
+        return { ...division, ...access };
+      });
     });
   },
 
@@ -176,6 +170,7 @@ export const divisionService = {
     diasPartido?: string;
     horarioPartido?: string;
     horariosPorCancha?: CourtScheduleRow[];
+    premios?: PremioInput[];
     duracionPartido?: number;
     descanso?: number;
     fechaInicio?: Date;
@@ -187,7 +182,7 @@ export const divisionService = {
     tipoCompetenciaId: string;
   }, actor: AuthenticatedUser): Promise<DivisionEntity> {
     const league = await assertLigaOwner(data.ligaId, actor);
-    const { horariosPorCancha, ...divisionData } = data;
+    const { horariosPorCancha, premios, ...divisionData } = data;
     for (let attempt = 0; attempt < 3; attempt += 1) {
       try {
         return await prisma.$transaction(async (tx) => {
@@ -211,16 +206,18 @@ export const divisionService = {
             activeDivisions: isActiveDivisionCode(estado.codigo) ? 1 : 0,
           });
 
-          const policy = await resolveAccountAccessPolicy(lockedLeague.userId, tx);
+          const policy = CAPACITY_BILLING_ENABLED
+            ? await resolveAccountAccessPolicy(lockedLeague.userId, tx)
+            : null;
           let paidPeriodId: string | null = null;
-          if (policy.effectiveAccess === 'LOCAL_GRACE') {
+          if (policy?.effectiveAccess === 'LOCAL_GRACE') {
             throw new AppError(
               403,
               'No se pueden consumir slots nuevos durante la gracia local',
               'BILLING_LOCAL_GRACE_READ_ONLY',
             );
           }
-          if (policy.effectiveAccess === 'PAID') {
+          if (policy?.effectiveAccess === 'PAID') {
             if (!policy.canConsumePaidSlot || !policy.billingAccountId) {
               throw new AppError(422, 'No hay un slot disponible para la división', 'BILLING_CAPACITY_REQUIRED');
             }
@@ -246,14 +243,19 @@ export const divisionService = {
             await acquireLeagueScheduleLock(tx, data.ligaId);
           }
 
-          let created = await divisionRepository.create({ ...divisionData, estadoLigaId: estado.id }, tx);
+          let created = await divisionRepository.create({
+            ...divisionData,
+            estadoLigaId: estado.id,
+            ...(premios !== undefined ? { premios: prizeNestedWrite(premios, false) } : {}),
+          }, tx);
+          await recordCreatedDivision(tx, lockedLeague.userId, lockedLeague.id, created.id);
           if (paidPeriodId) {
             await assignDivisionCapacityInTransaction(tx, {
               billingPeriodId: paidPeriodId,
               divisionId: created.id,
               assignmentSource: 'DIRECT',
             });
-          } else {
+          } else if (CAPACITY_BILLING_ENABLED) {
             await ensureInitialFreeManagementGrant(tx, lockedLeague.userId, created.id);
           }
 
@@ -262,7 +264,7 @@ export const divisionService = {
             created = await tx.division.update({
               where: { id: created.id },
               data: summary ?? {},
-              include: { canchaHorarios: { select: { canchaId: true, diasPartido: true, horarioPartido: true } } },
+              include: { premios: { orderBy: { posicion: 'asc' } }, canchaHorarios: { select: { canchaId: true, diasPartido: true, horarioPartido: true } } },
             }) as DivisionEntity;
           }
           return created;
@@ -280,12 +282,13 @@ export const divisionService = {
 
   async update(
     id: string,
-    data: Partial<DivisionEntity> & { horariosPorCancha?: CourtScheduleRow[] },
+    data: Partial<DivisionEntity> & { horariosPorCancha?: CourtScheduleRow[]; premios?: PremioInput[] },
     actor: AuthenticatedUser,
   ): Promise<DivisionEntity> {
     const division = await getDivisionUpdateContext(id, actor);
     const ligaId = data.ligaId ?? division.ligaId;
-    const { horariosPorCancha, ...scalarData } = data;
+    const { horariosPorCancha, premios, ...scalars } = data;
+    const scalarData = { ...scalars, ...(premios !== undefined ? { premios: prizeNestedWrite(premios, true) } : {}) };
     const updateData: Partial<DivisionEntity> = scalarData;
 
     // One locked path for anything that changes what jornada generation validates against.
@@ -332,6 +335,7 @@ export const divisionService = {
           if (targetLeague.userId !== lockedDivision.liga.userId) {
             throw new ValidationError('La división solo puede moverse entre ligas del mismo propietario');
           }
+          await assertLeaguePlanAccess(tx, { actor, leagueId: targetLeague.id, capability: 'CREATE_DIVISION', resourceType: 'LEAGUE' });
         }
 
         if (data.estadoLigaId !== undefined) {
@@ -369,6 +373,7 @@ export const divisionService = {
           const summary = await replaceCourtSchedules(tx, id, ligaId, horariosPorCancha);
           lockedUpdateData = summary ? { ...lockedUpdateData, ...summary } : lockedUpdateData;
         }
+        if (premios !== undefined) await lockDivisionPrizes(tx, id);
         return divisionRepository.update(id, lockedUpdateData, tx);
       }, { isolationLevel: 'ReadCommitted' });
     }
@@ -377,6 +382,7 @@ export const divisionService = {
       await observeResourceAccessShadowInTransaction(tx, {
         operation: 'division.update', capability: 'MANAGE_DIVISION', actor, divisionId: id, resourceType: 'DIVISION',
       });
+      if (premios !== undefined) await lockDivisionPrizes(tx, id);
       return divisionRepository.update(id, updateData, tx);
     });
   },

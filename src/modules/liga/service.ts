@@ -13,6 +13,9 @@ import { assertMigrationAllowsResourceCreation, closeFreeManagementGrantForDelet
 import { observeResourceAccessShadowInTransaction } from '../billing/resourceAccessShadow';
 import { resolveLeagueAccessShadowInTransaction } from '../billing/resourceAccessResolver';
 import { env } from '../../config/env';
+import { CAPACITY_BILLING_ENABLED } from '../../utils/managementLimits';
+import { getAdFreeCoverageForOwner } from '../billing/adFreeService';
+import { leaguePlanAccess, recordCreatedLeague } from '../billing/leaguePlan';
 
 const DUPLICATE_NAME_MESSAGE = 'Ya existe una liga con ese nombre';
 const DUPLICATE_COURT_MESSAGE = 'Ya existe una cancha con ese nombre en esta liga';
@@ -110,7 +113,7 @@ export const ligaService = {
   async getById(id: string, actor?: AuthenticatedUser): Promise<LigaEntity> {
     const liga = await ligaRepository.findVisibleById(id, actor);
     if (!liga) throw new NotFoundError('Liga');
-    if (env.BILLING_RESOURCE_ACCESS_ENFORCEMENT_ENABLED
+    if (CAPACITY_BILLING_ENABLED && env.BILLING_RESOURCE_ACCESS_ENFORCEMENT_ENABLED
       && actor
       && (actor.rol === 'ADMINISTRADOR' || actor.id === liga.userId)) {
       const decision = await prisma.$transaction((tx) => resolveLeagueAccessShadowInTransaction(tx, {
@@ -124,7 +127,13 @@ export const ligaService = {
         migrationPaused: decision.migrationPaused,
       };
     }
-    return liga;
+    const adCoverage = await getAdFreeCoverageForOwner(liga.userId, id);
+    if (actor && (actor.id === liga.userId || actor.rol === 'ADMINISTRADOR')) {
+      const access = actor.rol === 'ADMINISTRADOR' ? { managementAccess: 'FULL' as const, managementReason: 'ADMIN' }
+        : await runInTransaction((tx) => leaguePlanAccess(tx, liga.userId, id));
+      return { ...liga, adCoverage, ...access };
+    }
+    return { ...liga, adCoverage };
   },
 
   async listByUser(userId: string, actor?: AuthenticatedUser): Promise<Array<PublicLeagueListDto | UserLeagueListDto>> {
@@ -185,6 +194,7 @@ export const ligaService = {
           ...(logo && { logo: logo.url, logoPublicId: logo.publicId }),
           ...(cover && { cancha: cover.url, canchaPublicId: cover.publicId }),
         }, courtWrites, arbitros, tx);
+        await recordCreatedLeague(tx, actor.id, created.id);
         await observeResourceAccessShadowInTransaction(tx, {
           operation: 'league.create', capability: 'CREATE_LEAGUE', actor, leagueId: created.id, resourceType: 'LEAGUE',
         });

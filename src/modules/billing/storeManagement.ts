@@ -1,7 +1,7 @@
 import { env } from '../../config/env';
 import { logger } from '../../config/logger';
 import type { PrismaClient } from '../../generated/prisma/client';
-import type { BillingStoreName } from './types';
+import type { BillingIntervalName, BillingStoreName } from './types';
 
 const GOOGLE_PLAY_SUBSCRIPTIONS_URL = 'https://play.google.com/store/account/subscriptions';
 const APP_STORE_SUBSCRIPTIONS_URL = 'https://apps.apple.com/account/subscriptions';
@@ -15,6 +15,7 @@ const MANAGEABLE_PROVIDER_STATUSES = [
 ] as const;
 
 export interface StoreSubscriptionManagement {
+  billingInterval?: BillingIntervalName | null;
   url: string;
   store: BillingStoreName;
   storeProductId: string | null;
@@ -24,6 +25,7 @@ export interface StoreSubscriptionManagement {
 type StoreManagementClient = Pick<PrismaClient, 'billingProviderSubscriptionChain'>;
 
 interface ManageableSubscription {
+  billingInterval?: BillingIntervalName | null;
   id: string;
   store: BillingStoreName;
   storeProductId: string | null;
@@ -77,6 +79,7 @@ export async function resolveSubscriptionManagement(
             id: true,
             store: true,
             currentStoreProductId: true,
+            currentBillingInterval: true,
             entitlementActive: true,
             providerStatusUpdatedAt: true,
             willRenew: true,
@@ -90,6 +93,7 @@ export async function resolveSubscriptionManagement(
         id: subscription.id,
         store: subscription.store === 'APPLE' ? 'APPLE' : 'GOOGLE',
         storeProductId: subscription.currentStoreProductId,
+        billingInterval: subscription.currentBillingInterval,
         entitlementActive: subscription.entitlementActive,
         providerStatusUpdatedAt: subscription.providerStatusUpdatedAt,
         willRenew: subscription.willRenew,
@@ -103,6 +107,7 @@ export async function resolveSubscriptionManagement(
       store: selected.store,
       storeProductId: selected.storeProductId,
       willRenew: selected.willRenew,
+      ...(selected.billingInterval ? { billingInterval: selected.billingInterval } : {}),
     };
   } catch (cause) {
     logger.warn({

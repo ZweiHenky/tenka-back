@@ -8,6 +8,9 @@ import { billingEnvironmentForApp, getActiveBillingCatalog } from './catalog';
 import { resolvePaidAccessShadowInTransaction } from './paidAccessShadow';
 import { resolveSubscriptionManagement } from './storeManagement';
 import { resolveBillingChangeOperationState } from './changeOperationState';
+import { permitsPurchasedMigrationFallback } from './migrationFallbackPolicy';
+import { CAPACITY_BILLING_ENABLED } from '../../utils/managementLimits';
+import { resolveLeaguePlan, type LeaguePlanClient } from './leaguePlan';
 
 type BillingClient = Pick<Prisma.TransactionClient, 'user' | 'billingAccount'>;
 
@@ -65,7 +68,7 @@ export async function ensureInitialFreeManagementGrant(
   tx: Prisma.TransactionClient,
   userId: string,
   divisionId: string,
-): Promise<void> {
+): Promise<'INITIAL_FREE' | 'PAID_EXPIRATION' | null> {
   // Division creation already holds the account quota lock. Only bootstrap when that lock used
   // the owner namespace because no billing account existed yet.
   const existingAccount = await tx.billingAccount.findUnique({ where: { userId }, select: { id: true } });
@@ -74,21 +77,34 @@ export async function ensureInitialFreeManagementGrant(
     where: { billingAccountId: account.id },
     select: { id: true },
   });
-  if (existing) return;
-  const paidHistory = await tx.billingPeriod.findFirst({
-    where: { billingAccountId: account.id, source: 'STORE' },
-    select: { id: true },
-  });
-  if (paidHistory) return;
+  if (existing) return null;
 
   const division = await tx.division.findFirst({
     where: { id: divisionId, liga: { userId } },
-    select: { id: true, nombre: true, liga: { select: { id: true, nombre: true } } },
+    select: { id: true, nombre: true, createdAt: true, liga: { select: { id: true, nombre: true } } },
   });
   if (!division) throw new NotFoundError('División');
 
   const divisionCount = await tx.division.count({ where: { liga: { userId } } });
-  if (divisionCount !== 1) return;
+  if (divisionCount !== 1) return null;
+
+  const latestPaidPeriod = await tx.billingPeriod.findFirst({
+    where: { billingAccountId: account.id, source: 'STORE' },
+    orderBy: [{ effectiveStart: 'desc' }, { id: 'desc' }],
+    select: { effectiveEnd: true, endedEarlyAt: true, enforcedAt: true },
+  });
+  let source: 'INITIAL_FREE' | 'PAID_EXPIRATION' = 'INITIAL_FREE';
+  let grantedAt: Date | undefined;
+  if (latestPaidPeriod) {
+    const paid = await resolvePaidAccessShadowInTransaction(account.id, tx);
+    if (paid.state !== 'NONE') return null;
+    const [{ now }] = await tx.$queryRaw<Array<{ now: Date }>>`SELECT NOW() AS now`;
+    const accessEndedAt = latestPaidPeriod.endedEarlyAt ?? latestPaidPeriod.effectiveEnd;
+    if (!latestPaidPeriod.enforcedAt || latestPaidPeriod.enforcedAt > now
+      || accessEndedAt > now || division.createdAt < accessEndedAt) return null;
+    source = 'PAID_EXPIRATION';
+    grantedAt = now;
+  }
 
   await tx.freeManagementGrant.create({
     data: {
@@ -100,9 +116,11 @@ export async function ensureInitialFreeManagementGrant(
       leagueId: division.liga.id,
       leagueIdSnapshot: division.liga.id,
       leagueNameSnapshot: division.liga.nombre,
-      source: 'INITIAL_FREE',
+      source,
+      ...(grantedAt ? { grantedAt } : {}),
     },
   });
+  return source;
 }
 
 export async function detachBillingAccount(
@@ -148,12 +166,18 @@ export async function assertMigrationAllowsResourceCreation(
   tx: Prisma.TransactionClient,
   userId: string,
 ): Promise<void> {
+  if (!CAPACITY_BILLING_ENABLED) return;
   const account = await tx.billingAccount.findUnique({
     where: { userId },
     select: { migrationAccess: { select: { status: true } } },
   });
   if (account?.migrationAccess
     && ['SELECTION_REQUIRED', 'SELECTED', 'PURCHASED'].includes(account.migrationAccess.status)) {
+    // The migration overlay preserves legacy resources, but must not prevent a
+    // verified subscriber from using purchased capacity. Callers retain the
+    // account lock and enforce resource quotas/slot assignment in this transaction.
+    const policy = await resolveAccountAccessPolicy(userId, tx);
+    if (policy.effectiveAccess === 'PAID') return;
     throw new AppError(
       403,
       'No se pueden crear ligas o divisiones durante la transición de billing',
@@ -162,6 +186,8 @@ export async function assertMigrationAllowsResourceCreation(
   }
 }
 
+// Historical capacity projection used for billing evidence and reconciliation UI.
+// Administrative quotas and permissions use managementLimits/accountQuota instead.
 export async function resolveAccountAccessPolicy(
   userId: string,
   client: BillingClient = prisma,
@@ -211,6 +237,8 @@ export async function resolveAccountAccessPolicy(
         where: { endedAt: null },
         take: 2,
         select: {
+          source: true,
+          divisionId: true,
           divisionIdSnapshot: true,
           divisionNameSnapshot: true,
           leagueIdSnapshot: true,
@@ -220,11 +248,11 @@ export async function resolveAccountAccessPolicy(
       },
       migrationAccess: {
         select: {
-          status: true, deadline: true, preparedDivisionCount: true, selectedFreeDivisionIdSnapshot: true,
+          status: true, deadline: true, activatedAt: true, preparedDivisionCount: true, selectedFreeDivisionIdSnapshot: true,
           divisions: {
             select: {
               divisionIdSnapshot: true,
-              division: { select: { nombre: true, liga: { select: { nombre: true } } } },
+              division: { select: { id: true, nombre: true, liga: { select: { nombre: true } } } },
             },
           },
         },
@@ -259,7 +287,12 @@ export async function resolveAccountAccessPolicy(
       });
       const pausedBeforeDeadline = Boolean(pause && pause.startedAt < account.migrationAccess.deadline);
       if (account.migrationAccess.deadline > now || pausedBeforeDeadline) {
-        if (account.freeGrants.length > 0) {
+        const fallback = account.freeGrants[0];
+        const validPurchasedFallback = fallback && permitsPurchasedMigrationFallback({
+          migrationStatus, activatedAt: account.migrationAccess.activatedAt, now, paid, grant: fallback,
+          capturedDivisionIds: new Set(account.migrationAccess.divisions.flatMap(({ division }) => division ? [division.id] : [])),
+        });
+        if (fallback && !validPurchasedFallback) {
           throw new AppError(409, 'La transición contradice un grant gratuito activo', 'BILLING_EVIDENCE_INVALID');
         }
         activeMigration = {
@@ -302,7 +335,15 @@ export async function resolveAccountAccessPolicy(
         ownedTeamLimit: 40, ownedLeagueLimit: account.migrationAccess!.preparedDivisionCount,
         ownedDivisionLimit: account.migrationAccess!.preparedDivisionCount,
         activeDivisionLimit: account.migrationAccess!.preparedDivisionCount,
-        canConsumePaidSlot: false, freeDivisionId: null, freeManagementGrant: null,
+        canConsumePaidSlot: false,
+        freeDivisionId: account.freeGrants[0]?.divisionIdSnapshot ?? null,
+        freeManagementGrant: account.freeGrants[0] ? {
+          divisionId: account.freeGrants[0].divisionIdSnapshot,
+          divisionName: account.freeGrants[0].divisionNameSnapshot,
+          leagueId: account.freeGrants[0].leagueIdSnapshot,
+          leagueName: account.freeGrants[0].leagueNameSnapshot,
+          grantedAt: account.freeGrants[0].grantedAt,
+        } : null,
         migrationOverlayActive: true, migrationDeadline: activeMigration.deadline,
         migrationPaused: activeMigration.paused,
         migrationSelectedDivisionId: activeMigration.selectedDivisionId,
@@ -336,6 +377,7 @@ export async function resolveAccountAccessPolicy(
 
 export async function getBillingState(userId: string, client: BillingClient = prisma): Promise<BillingStateDto> {
   const policy = await resolveAccountAccessPolicy(userId, client);
+  const plan = await resolveLeaguePlan(userId, client as LeaguePlanClient, policy.role);
   let purchasesEnabled = false;
   if ('billingCatalogRelease' in client && 'billingOperationalControl' in client) {
     try {
@@ -354,11 +396,11 @@ export async function getBillingState(userId: string, client: BillingClient = pr
     effectiveAccess: policy.effectiveAccess,
     billingAccountId: policy.billingAccountId,
     revenueCatAppUserId: policy.billingAccountId,
-    effectiveCapacity: policy.effectiveCapacity,
+    effectiveCapacity: plan.limits.divisions ?? 0,
     limits: {
-      teams: policy.ownedTeamLimit,
-      leagues: policy.ownedLeagueLimit,
-      divisions: policy.ownedDivisionLimit,
+      teams: plan.limits.teams,
+      leagues: plan.limits.leagues,
+      divisions: plan.limits.divisions,
     },
     freeManagementGrant: policy.freeManagementGrant,
     purchasesEnabled,

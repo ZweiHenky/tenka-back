@@ -120,6 +120,7 @@ enum FreeManagementGrantEndReason {
   ACCOUNT_DELETED
   ACCOUNT_RECOVERY_REPLACED
   SUPPORT_REPLACED
+  MIGRATION_SELECTION_REPLACED
 }
 
 enum BillingStore {
@@ -129,6 +130,7 @@ enum BillingStore {
 
 enum BillingChangeOperationType {
   GOOGLE_TWO_STEP
+  GOOGLE_CAPACITY_CHANGE
 }
 
 enum BillingChangeOperationStatus {
@@ -361,6 +363,7 @@ enum BillingAuditAction {
   BILLING_LOCAL_GRACE_TERMINATED
   BILLING_CHANGE_OPERATION_CONFIRMED
   BILLING_CHANGE_OPERATION_ABANDONED
+  BILLING_CHANGE_OPERATION_COMPLETED
 }
 
 enum BillingAuditActorType {
@@ -394,6 +397,7 @@ model User {
   mediaAssets               MediaAsset[]
   notificationSubscriptions DivisionNotificationSubscription[]
   billingAccount            BillingAccount?
+  managementSelection       BillingManagementSelection?
   freeManagementGrants      FreeManagementGrant[]
 }
 
@@ -420,9 +424,58 @@ model BillingAccount {
   billingVerifications BillingVerification[]
   changeOperations BillingChangeOperation[]
   localGraces BillingLocalGrace[]
+  adFreeCoverage BillingAdFreeCoverage[]
+  adFreeAttempts BillingAdFreeAttempt[]
 
   @@index([ownerUserIdSnapshot])
   @@map("billing_accounts")
+}
+
+model BillingAdFreeCoverage {
+  id                     String @id @default(cuid())
+  billingAccountId       String
+  environment            BillingEnvironment
+  store                  BillingStore?
+  providerSubscriptionId String?
+  activeUntil            DateTime? @db.Timestamptz(3)
+  willRenew              Boolean?
+  blockedReason          String?
+  planCode               String?
+  verifiedAt             DateTime @db.Timestamptz(3)
+  billingAccount BillingAccount @relation(fields: [billingAccountId], references: [id], onDelete: Restrict)
+
+  @@unique([billingAccountId, environment])
+  @@unique([environment, store, providerSubscriptionId])
+  @@map("billing_ad_free_coverage")
+}
+
+model BillingManagementSelection {
+  userId          String @id
+  leagueId        String?
+  freeDivisionIds String[] @default([])
+  version         Int @default(1)
+  updatedAt       DateTime @updatedAt
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("billing_management_selections")
+}
+
+model BillingAdFreeAttempt {
+  id               String @id
+  billingAccountId String
+  environment      BillingEnvironment
+  store            BillingStore
+  kind             String
+  idempotencyKey   String
+  status           String @default("PREPARED")
+  sdkOutcome       String?
+  createdAt        DateTime @default(now()) @db.Timestamptz(3)
+  terminalAt       DateTime? @db.Timestamptz(3)
+  billingAccount BillingAccount @relation(fields: [billingAccountId], references: [id], onDelete: Restrict)
+
+  @@unique([billingAccountId, idempotencyKey])
+  @@index([billingAccountId, terminalAt])
+  @@map("billing_ad_free_attempts")
 }
 
 model BillingOperationalControl {
@@ -878,10 +931,16 @@ model BillingChangeOperation {
   sourceVariantId             String
   intermediateVariantId       String
   targetVariantId             String
+  sourceBillingPeriodId       String?
+  renewalDivisionIds          String[]                  @default([])
   firstVerificationId         String?                   @unique(map: "billing_change_operations_first_verification_key")
   secondVerificationId        String?                   @unique(map: "billing_change_operations_second_verification_key")
   scheduledAt                 DateTime?                 @db.Timestamptz(3)
   completedAt                 DateTime?                 @db.Timestamptz(3)
+  nextReconciliationAt        DateTime?                 @db.Timestamptz(3)
+  reconciliationLeaseUntil    DateTime?                 @db.Timestamptz(3)
+  reconciliationLockedBy      String?
+  reconciliationAttempts      Int                       @default(0)
   lastErrorCode               String?
   version                     Int                       @default(1)
   createdAt                   DateTime                  @default(now())
@@ -892,6 +951,7 @@ model BillingChangeOperation {
   firstVerification         BillingVerification?              @relation("BillingChangeOperationFirstVerification", fields: [firstVerificationId], references: [id], onDelete: Restrict, map: "billing_change_operations_first_verification_fkey")
   secondVerification        BillingVerification?              @relation("BillingChangeOperationSecondVerification", fields: [secondVerificationId], references: [id], onDelete: Restrict, map: "billing_change_operations_second_verification_fkey")
   checkoutAttempts          BillingCheckoutAttempt[]
+  @@index([status, nextReconciliationAt, reconciliationLeaseUntil], map: "billing_change_operations_followup_idx")
   sourceVariant             BillingProductCatalog             @relation("BillingChangeOperationSourceVariant", fields: [sourceVariantId], references: [id], onDelete: Restrict, map: "billing_change_operations_source_variant_fkey")
   intermediateVariant       BillingProductCatalog             @relation("BillingChangeOperationIntermediateVariant", fields: [intermediateVariantId], references: [id], onDelete: Restrict, map: "billing_change_operations_intermediate_variant_fkey")
   targetVariant             BillingProductCatalog             @relation("BillingChangeOperationTargetVariant", fields: [targetVariantId], references: [id], onDelete: Restrict, map: "billing_change_operations_target_variant_fkey")
@@ -1524,6 +1584,7 @@ model DivisionJugador {
 
 model Premio {
   id          String   @id @default(cuid())
+  tipo        String   @default("POSICION")
   posicion    Int
   titulo      String
   monto       Decimal?
@@ -1535,6 +1596,7 @@ model Premio {
   division   Division @relation(fields: [divisionId], references: [id], onDelete: Cascade)
 
   @@index([divisionId, posicion])
+  @@unique([divisionId, tipo, posicion])
   @@map("premios")
 }
 

@@ -1,8 +1,9 @@
 import { prisma } from '../config/database';
 import type { Prisma } from '../generated/prisma/client';
 import type { UserRole } from '../types/auth';
-import { AppError } from './errors';
-import { acquireBillingAccountLock, acquireBillingOwnerBootstrapLock, resolveAccountAccessPolicy } from '../modules/billing/service';
+import { AppError, NotFoundError } from './errors';
+import { acquireBillingAccountLock, acquireBillingOwnerBootstrapLock } from '../modules/billing/service';
+import { resolveLeaguePlan, type LeaguePlanClient } from '../modules/billing/leaguePlan';
 
 export const ACTIVE_DIVISION_CODES = ['ABIERTA', 'EN_CURSO'] as const;
 
@@ -28,7 +29,7 @@ const QUOTA_ERRORS: Record<AccountQuotaResource, { code: string; message: string
   activeDivisions: { code: 'QUOTA_ACTIVE_DIVISIONS_EXCEEDED', message: 'Has alcanzado el límite de divisiones activas de tu cuenta' },
 };
 
-type QuotaClient = Pick<Prisma.TransactionClient, 'user' | 'equipo' | 'liga' | 'division' | 'billingAccount'>;
+type QuotaClient = LeaguePlanClient & Pick<Prisma.TransactionClient, 'equipo'>;
 
 export async function acquireAccountQuotaLock(tx: Prisma.TransactionClient, userId: string): Promise<void> {
   const account = await tx.billingAccount.findUnique({ where: { userId }, select: { id: true } });
@@ -47,25 +48,22 @@ export async function acquireAccountQuotaLock(tx: Prisma.TransactionClient, user
 }
 
 export async function getAccountQuota(userId: string, client: QuotaClient = prisma): Promise<AccountQuota> {
-  const policy = await resolveAccountAccessPolicy(userId, client);
+  const user = await client.user.findUnique({ where: { id: userId }, select: { rol: true } });
+  if (!user) throw new NotFoundError('Usuario');
+  const plan = await resolveLeaguePlan(userId, client, user.rol);
 
   const [teams, leagues, divisions, activeDivisions] = await Promise.all([
     client.equipo.count({ where: { userId } }),
     client.liga.count({ where: { userId } }),
-    client.division.count({ where: { liga: { userId } } }),
+    client.division.count({ where: { liga: { userId }, ...(plan.selectedLeagueId ? { ligaId: plan.selectedLeagueId } : {}) } }),
     client.division.count({
       where: { liga: { userId }, estadoLiga: { codigo: { in: [...ACTIVE_DIVISION_CODES] } } },
     }),
   ]);
 
   return {
-    role: policy.role,
-    limits: {
-      teams: policy.ownedTeamLimit,
-      leagues: policy.ownedLeagueLimit,
-      divisions: policy.ownedDivisionLimit,
-      activeDivisions: policy.activeDivisionLimit,
-    },
+    role: user.rol,
+    limits: plan.limits,
     usage: { teams, leagues, divisions, activeDivisions },
   };
 }

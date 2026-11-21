@@ -1,3 +1,5 @@
+import { BILLING_CATALOG_POLICIES } from './billing-catalog-policy.mjs'
+
 const RECONCILIATION_CONFIRMATION = '--confirm=revenuecat-sandbox-reconciliation'
 const BILLING_ACCOUNT_OPTION = '--billing-account-id='
 const BILLING_MIGRATION_CONFIRMATION = '--confirm=billing-migration-preparation'
@@ -132,6 +134,24 @@ function developmentBillingRotationOptions(options) {
 }
 
 export function resolveDevelopmentScriptOptions(name, options) {
+  if (name === 'load-billing-catalog' || name === 'approve-activate-billing-catalog') {
+    const versions = options.filter((value) => value.startsWith('--manifest='))
+    if (versions.length > 1) throw new Error('Development catalog requires one manifest')
+    const version = versions[0]?.slice('--manifest='.length) ?? '2026-09-mx-v1'
+    const policy = Object.hasOwn(BILLING_CATALOG_POLICIES, version) ? BILLING_CATALOG_POLICIES[version] : null
+    if (!policy) throw new Error('Unsupported development catalog manifest')
+    const required = [
+      ...(versions.length ? [`--manifest=${version}`, `--manifest-sha256=${policy.sha256}`] : []),
+      ...(name === 'approve-activate-billing-catalog' || version !== '2026-09-mx-v1'
+        ? ['--confirm=billing-catalog-development'] : []),
+    ]
+    if (options.some((value) => ![...required, '--dry-run'].includes(value))
+      || required.some((value) => options.filter((option) => option === value).length !== 1)
+      || options.filter((value) => value === '--dry-run').length > 1) {
+      throw new Error('Invalid development catalog confirmation or digest')
+    }
+    return { dryRun: options.includes('--dry-run'), childArgs: required }
+  }
   if (name === 'reconcile-revenuecat-sandbox') return reconciliationOptions(options)
   if (name === 'audit-billing-migration-candidates' || name === 'validate-billing-migration'
     || name === 'audit-billing-free-foundation') {
@@ -144,9 +164,6 @@ export function resolveDevelopmentScriptOptions(name, options) {
   if (name === 'reconcile-billing-free-foundation') return freeFoundationReconciliationOptions(options)
   if (name === 'assign-teams' && !options.includes('--confirm=assign-teams')) {
     throw new Error('assign-teams is destructive; repeat with --confirm=assign-teams')
-  }
-  if (name === 'approve-activate-billing-catalog' && !options.includes('--confirm=billing-catalog-development')) {
-    throw new Error('Billing catalog activation requires --confirm=billing-catalog-development')
   }
   return { dryRun: options.includes('--dry-run'), childArgs: [] }
 }

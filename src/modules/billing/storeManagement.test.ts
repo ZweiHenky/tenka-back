@@ -66,6 +66,11 @@ describe('storeSubscriptionManagementUrl', () => {
 });
 
 describe('resolveSubscriptionManagement', () => {
+  it.each(['MONTHLY', 'QUARTERLY', 'ANNUAL'] as const)('keeps an existing %s subscription manageable with its canonical interval', async (billingInterval) => {
+    const client = clientWith([[{ ...subscription(), currentBillingInterval: billingInterval }]]);
+    await expect(resolveSubscriptionManagement('billing-1', client)).resolves.toMatchObject({ store: 'GOOGLE', billingInterval, willRenew: true });
+    expect(client.billingProviderSubscriptionChain.findMany).toHaveBeenCalledTimes(1);
+  });
   it('resolves nothing without a billing account', async () => {
     const client = clientWith([[subscription()]]);
     await expect(resolveSubscriptionManagement(null, client)).resolves.toBeNull();

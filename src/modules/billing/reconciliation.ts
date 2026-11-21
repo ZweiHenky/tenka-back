@@ -1,7 +1,7 @@
 import { env } from '../../config/env';
 import { logger } from '../../config/logger';
 import { AppError } from '../../utils/errors';
-import { billingEnvironmentForApp, getActiveBillingCatalog } from './catalog';
+import { billingEnvironmentForApp, getActiveBillingCatalog, billingReconciliationProducts } from './catalog';
 import {
   normalizeGoogleSubscriptions,
   type BillingProviderIssue,
@@ -11,6 +11,7 @@ import { persistNormalizedGoogleLedger } from './providerLedger';
 import { persistLedgerAndMaterializeStoreAccess } from './effectiveAccessMaterializer';
 import { getRevenueCatCustomer, RevenueCatProviderError } from './revenueCatClient';
 import { observePaidAccessShadow } from './paidAccessShadow';
+import { reconcileAdFree } from './adFreeService';
 
 type AppEnvironment = typeof env.APP_ENV;
 type LedgerResult = Awaited<ReturnType<typeof persistNormalizedGoogleLedger>>;
@@ -77,6 +78,7 @@ export async function reconcileRevenueCatGoogleLedger(
       : persistNormalizedGoogleLedger);
 
   try {
+    if (env.BILLING_AD_FREE_ENABLED) return await reconcileAdFree(billingAccountId, getCustomer);
     const catalogEnvironment = billingEnvironmentForApp(appEnvironment);
     const catalog = await getCatalog(catalogEnvironment);
     if (!catalog.available || !catalog.release) {
@@ -91,7 +93,7 @@ export async function reconcileRevenueCatGoogleLedger(
     const normalized = normalizeGoogleSubscriptions({
       snapshot,
       expectedBillingAccountId: billingAccountId,
-      catalogProducts: catalog.release.products,
+      catalogProducts: billingReconciliationProducts(catalog),
       expectedStoreEnvironment: appEnvironment === 'production' ? 'PRODUCTION' : 'SANDBOX',
     });
     const persisted = await persistLedger(billingAccountId, normalized);

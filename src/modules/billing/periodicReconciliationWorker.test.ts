@@ -37,6 +37,13 @@ afterEach(() => {
 });
 
 describe('periodic RevenueCat reconciliation worker', () => {
+  it.each(['PROCESSING', 'RETRY'] as const)('identifies %s as contention or provider backoff without a provider call', async (status) => {
+    const { client, queryRaw } = setupClient();
+    const nextDueAt = new Date(Date.now() + 300_000);
+    queryRaw.mockResolvedValueOnce([]).mockResolvedValueOnce([]).mockResolvedValueOnce([{ status, nextDueAt }]);
+    const result = await periodicReconciliationInternals.claimSpecificReconciliation('billing_account-1', 'worker-1', 1440, client);
+    expect(result).toMatchObject({ job: null, nextDueAt, busyReason: status === 'PROCESSING' ? 'PROCESSING' : 'PROVIDER_BACKOFF' });
+  });
   it('does no work while the cost-control flag is disabled', async () => {
     env.BILLING_REVENUECAT_ENABLED = true;
     env.BILLING_PERIODIC_RECONCILIATION_ENABLED = false;

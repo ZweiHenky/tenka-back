@@ -7,6 +7,8 @@ import { assertOwnerOrAdmin } from '../../utils/authorization';
 import { assertVisibleDivision, visibleDivisionWhere } from '../../utils/divisionVisibility';
 import type { Pagination } from '../../utils/pagination';
 import { observeResourceAccessShadowInTransaction } from '../billing/resourceAccessShadow';
+import { lockDivisionPrizes, validatePrizeWrite } from './write';
+import type { UpdateInput } from './validator';
 
 async function assertDivisionOwner(divisionId: string, actor: AuthenticatedUser): Promise<void> {
   const division = await prisma.division.findUnique({
@@ -46,20 +48,28 @@ export const premioService = {
     return premios;
   },
 
-  async create(data: { posicion: number; titulo: string; monto?: number; descripcion?: string; divisionId: string }, actor: AuthenticatedUser): Promise<PremioEntity> {
+  async create(data: { tipo?: 'POSICION' | 'GOLEADOR'; posicion: number; titulo: string; monto?: number | null; descripcion?: string | null; divisionId: string }, actor: AuthenticatedUser): Promise<PremioEntity> {
     await assertDivisionOwner(data.divisionId, actor);
     return prisma.$transaction(async (tx) => {
       await observeResourceAccessShadowInTransaction(tx, { operation: 'prize.create', capability: 'MANAGE_DIVISION', actor, divisionId: data.divisionId, resourceType: 'DIVISION' });
-      return tx.premio.create({ data });
+      await lockDivisionPrizes(tx, data.divisionId);
+      const prize = await validatePrizeWrite(tx, data.divisionId, data);
+      return tx.premio.create({ data: { ...prize, divisionId: data.divisionId } });
     });
   },
 
-  async update(id: string, data: Record<string, unknown>, actor: AuthenticatedUser): Promise<PremioEntity> {
+  async update(id: string, data: UpdateInput, actor: AuthenticatedUser): Promise<PremioEntity> {
     const premio = await findForWrite(id, actor);
     await assertDivisionOwner(premio.divisionId, actor);
     return prisma.$transaction(async (tx) => {
       await observeResourceAccessShadowInTransaction(tx, { operation: 'prize.update', capability: 'MANAGE_DIVISION', actor, divisionId: premio.divisionId, resourceType: 'DIVISION' });
-      return tx.premio.update({ where: { id }, data });
+      await lockDivisionPrizes(tx, premio.divisionId);
+      const current = await tx.premio.findUnique({ where: { id } });
+      if (!current) throw new NotFoundError('Premio');
+      const prize = await validatePrizeWrite(tx, premio.divisionId, {
+        ...current, monto: current.monto === null ? null : Number(current.monto), ...data,
+      }, id);
+      return tx.premio.update({ where: { id }, data: prize });
     });
   },
 
@@ -68,7 +78,8 @@ export const premioService = {
     await assertDivisionOwner(premio.divisionId, actor);
     await prisma.$transaction(async (tx) => {
       await observeResourceAccessShadowInTransaction(tx, { operation: 'prize.delete', capability: 'MANAGE_DIVISION', actor, divisionId: premio.divisionId, resourceType: 'DIVISION' });
-      await tx.premio.delete({ where: { id } });
+      await lockDivisionPrizes(tx, premio.divisionId);
+      await tx.premio.deleteMany({ where: { id } });
     });
   },
 };
