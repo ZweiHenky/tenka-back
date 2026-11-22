@@ -9,6 +9,7 @@ import { lockDivisionPrizes } from '../../modules/premio/write';
 import { jornadaService } from '../../modules/jornada/service';
 import { ligaService } from '../../modules/liga/service';
 import { partidoService } from '../../modules/partido/service';
+import { findSuspensions } from '../../modules/partido/discipline';
 import { equipoService } from '../../modules/equipo/service';
 import { acquireAccountQuotaLock } from '../../utils/accountQuota';
 import { acquireBillingAccountLock, acquireBillingOwnerBootstrapLock } from '../../modules/billing/service';
@@ -290,13 +291,47 @@ describe('transactional data integrity against PostgreSQL', () => {
     })).resolves.toMatchObject({ dorsal: 9 });
   });
 
+  test('cards enforce attendance, suspend the next official match, and preserve owner authorization atomically', async () => {
+    await prisma.division.update({ where: { id: ids.division }, data: { registrarParticipaciones: true, registrarTarjetas: true, usarPenalesEnEmpates: false } });
+    await prisma.partido.update({ where: { id: ids.partido1 }, data: { fecha: new Date('2026-11-22T14:00:00Z'), fechaFin: new Date('2026-11-22T15:00:00Z') } });
+    await prisma.partido.update({ where: { id: ids.partido2 }, data: { equipoLocalId: ids.teams[0], fecha: new Date('2026-11-29T14:00:00Z'), fechaFin: new Date('2026-11-29T15:00:00Z') } });
+    const attendance = [{ ladoMarcador: 'LOCAL' as const, jugadorId: ids.player }];
+    const result = { expectedVersion: 0, estado: 'FINALIZADO' as const, golesLocal: 1, golesVisitante: 0, allocations: [], participaciones: attendance };
+    await partidoService.updateResult(ids.partido1, {
+      ...result, tarjetas: [{ ladoMarcador: 'LOCAL', jugadorId: ids.player, amarillas: 2, rojaDirecta: false }],
+    }, owner);
+    const target = await prisma.partido.findUniqueOrThrow({ where: { id: ids.partido2 } });
+    expect(await findSuspensions(prisma, ids.division, target)).toMatchObject([{ jugadorId: ids.player, motivo: 'DOBLE_AMARILLA' }]);
+
+    await expect(partidoService.updateResult(ids.partido2, { ...result, tarjetas: [] }, owner)).rejects.toThrow('Jugador suspendido:');
+    expect(await prisma.partido.findUniqueOrThrow({ where: { id: ids.partido2 } })).toMatchObject({ version: 0, estado: 'PROGRAMADO' });
+    expect(await prisma.participacionPartido.count({ where: { partidoId: ids.partido2 } })).toBe(0);
+
+    await partidoService.updateResult(ids.partido2, { ...result, tarjetas: [], permitirSuspendidos: true }, owner);
+    expect(await prisma.participacionPartido.findFirstOrThrow({ where: { partidoId: ids.partido2 } }))
+      .toMatchObject({ suspensionAutorizada: true, jugadorNombre: 'Integration Scorer', dorsal: 9 });
+    await partidoService.updateResult(ids.partido2, { ...result, expectedVersion: 1, tarjetas: [] }, owner);
+    expect(await prisma.participacionPartido.findFirstOrThrow({ where: { partidoId: ids.partido2 } })).toMatchObject({ suspensionAutorizada: true });
+    await partidoService.updateResult(ids.partido2, { ...result, expectedVersion: 2, participaciones: [], tarjetas: [] }, owner);
+    const future = { ...target, id: 'future-match', fecha: new Date('2026-12-06T14:00:00Z') };
+    expect(await findSuspensions(prisma, ids.division, future)).toEqual([]);
+
+    // Correcting an expulsion removes its sanction; the schema rejects impossible counts.
+    await expect(prisma.participacionPartido.updateMany({ where: { partidoId: ids.partido1 }, data: { amarillas: 3 } })).rejects.toThrow();
+    await partidoService.updateResult(ids.partido1, { ...result, expectedVersion: 1, tarjetas: [] }, owner);
+    expect(await findSuspensions(prisma, ids.division, target)).toEqual([]);
+    expect(await prisma.participacionPartido.findFirstOrThrow({ where: { partidoId: ids.partido1 } })).toMatchObject({ amarillas: 0, rojaDirecta: false });
+  }, 60_000);
+
   test('result allocations enforce constraints, replace atomically, and preserve snapshots after player deletion', async () => {
+    await prisma.division.update({ where: { id: ids.division }, data: { registrarParticipaciones: true, registrarGoleo: true } });
     const result = await partidoService.updateResult(ids.partido1, {
       expectedVersion: 0,
       estado: 'FINALIZADO',
       golesLocal: 2,
       golesVisitante: 1,
       allocations: [{ ladoMarcador: 'LOCAL', jugadorId: ids.player, cantidad: 1 }],
+      participaciones: [{ ladoMarcador: 'LOCAL', jugadorId: ids.player }],
     }, owner);
 
     expect(result).toMatchObject({ version: 1, estado: 'FINALIZADO', golesLocal: 2, golesVisitante: 1 });
@@ -318,6 +353,35 @@ describe('transactional data integrity against PostgreSQL', () => {
       where: { partidoId: ids.partido1, jugadorNombre: 'Integration Scorer' },
     })).resolves.toMatchObject({ jugadorId: null, jugadorNombre: 'Integration Scorer', dorsal: 9 });
   });
+
+  test('registration settings freeze history and preserve pending suspensions while capture is disabled', async () => {
+    await divisionService.update(ids.division, { registrarParticipaciones: true, registrarGoleo: true, registrarTarjetas: true }, owner);
+    await prisma.partido.update({ where: { id: ids.partido1 }, data: { fecha: new Date('2026-11-22T14:00:00Z'), fechaFin: new Date('2026-11-22T15:00:00Z') } });
+    await prisma.partido.update({ where: { id: ids.partido2 }, data: { equipoLocalId: ids.teams[0], fecha: new Date('2026-11-29T14:00:00Z'), fechaFin: new Date('2026-11-29T15:00:00Z') } });
+    const attendance = [{ ladoMarcador: 'LOCAL' as const, jugadorId: ids.player }];
+    const base = { estado: 'FINALIZADO' as const, golesLocal: 1, golesVisitante: 0, allocations: [] };
+    await partidoService.updateResult(ids.partido1, {
+      ...base, expectedVersion: 0, participaciones: attendance,
+      allocations: [{ ladoMarcador: 'LOCAL', jugadorId: ids.player, cantidad: 1 }],
+      tarjetas: [{ ladoMarcador: 'LOCAL', jugadorId: ids.player, amarillas: 0, rojaDirecta: true }],
+    }, owner);
+    await divisionService.update(ids.division, { registrarParticipaciones: false }, owner);
+    expect(await prisma.division.findUniqueOrThrow({ where: { id: ids.division } })).toMatchObject({ registrarParticipaciones: false, registrarGoleo: true, registrarTarjetas: true });
+    await partidoService.updateResult(ids.partido1, { ...base, expectedVersion: 1 }, owner);
+    expect(await prisma.participacionPartido.findFirstOrThrow({ where: { partidoId: ids.partido1 } })).toMatchObject({ rojaDirecta: true });
+    expect(await prisma.anotacionPartido.findFirstOrThrow({ where: { partidoId: ids.partido1, jugadorId: ids.player } })).toMatchObject({ cantidad: 1 });
+
+    await divisionService.update(ids.division, { registrarParticipaciones: true, registrarGoleo: false, registrarTarjetas: false }, owner);
+    await partidoService.updateResult(ids.partido1, { ...base, expectedVersion: 2, participaciones: attendance, tarjetas: [] }, owner);
+    expect(await prisma.participacionPartido.findFirstOrThrow({ where: { partidoId: ids.partido1 } })).toMatchObject({ rojaDirecta: true });
+    const target = await prisma.partido.findUniqueOrThrow({ where: { id: ids.partido2 } });
+    expect(await findSuspensions(prisma, ids.division, target)).toMatchObject([{ jugadorId: ids.player, motivo: 'ROJA_DIRECTA' }]);
+    await expect(partidoService.updateResult(ids.partido2, {
+      ...base, expectedVersion: 0, participaciones: attendance,
+      tarjetas: [{ ladoMarcador: 'LOCAL', jugadorId: ids.player, amarillas: 1, rojaDirecta: false }],
+    }, owner)).rejects.toThrow('Activa el registro de tarjetas');
+    await expect(partidoService.updateResult(ids.partido1, { ...base, expectedVersion: 3, participaciones: [] }, owner)).rejects.toThrow('tarjetas históricas');
+  }, 60_000);
 
   test('division reset rolls back earlier jornada deletes when ronda deletion fails', async () => {
     const beforeStandings = await standingsSnapshot();

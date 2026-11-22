@@ -43,6 +43,10 @@ export interface PartidoEntity {
     jugadorNombre: string;
     equipoNombre: string;
     dorsal: number | null;
+    amarillas?: number;
+    rojaDirecta?: boolean;
+    suspensionAutorizada?: boolean;
   }>;
   jornadasRecalculadas?: number;
+  suspendidos?: import('./discipline').Suspension[];
 }

@@ -87,6 +87,91 @@ function withPenaltiesEnabled(tx: any) {
 describe('writeResultInTransaction', () => {
   beforeEach(() => vi.clearAllMocks())
 
+  it('guarda las tarjetas en la participación sin crear una asistencia adicional', async () => {
+    const tx = withParticipationEnabled(createTx())
+    await writeResultInTransaction(tx as any, 'match-1', {
+      expectedVersion: 3, estado: 'FINALIZADO', golesLocal: 0, golesVisitante: 0, allocations: [],
+      participaciones: [{ ladoMarcador: 'LOCAL', jugadorId: 'player-1' }],
+      tarjetas: [{ ladoMarcador: 'LOCAL', jugadorId: 'player-1', amarillas: 2, rojaDirecta: false }],
+    })
+    expect(tx.participacionPartido.createMany).toHaveBeenCalledWith({ data: [expect.objectContaining({ jugadorIdSnapshot: 'player-1', amarillas: 2, rojaDirecta: false, suspensionAutorizada: false })] })
+  })
+
+  it('rechaza tarjetas para un jugador que no asistió', async () => {
+    const tx = withParticipationEnabled(createTx())
+    await expect(writeResultInTransaction(tx as any, 'match-1', {
+      expectedVersion: 3, estado: 'FINALIZADO', golesLocal: 0, golesVisitante: 0, allocations: [], participaciones: [],
+      tarjetas: [{ ladoMarcador: 'LOCAL', jugadorId: 'player-1', amarillas: 1, rojaDirecta: false }],
+    })).rejects.toThrow('Todos los jugadores con tarjetas deben estar registrados como participantes')
+    expect(tx.partido.updateMany).not.toHaveBeenCalled()
+  })
+
+  it('no permite capturar tarjetas con asistencias apagadas', async () => {
+    await expect(writeResultInTransaction(createTx() as any, 'match-1', {
+      expectedVersion: 3, estado: 'FINALIZADO', golesLocal: 0, golesVisitante: 0, allocations: [],
+      tarjetas: [{ ladoMarcador: 'LOCAL', jugadorId: 'player-1', amarillas: 0, rojaDirecta: true }],
+    })).rejects.toThrow('Activa el registro de participantes')
+  })
+
+  it('puede llevar asistencias sin habilitar tarjetas y rechaza tarjetas nuevas', async () => {
+    const tx = createTx()
+    tx.partido.findUnique.mockReset().mockResolvedValue({ ...context, jornada: { division: { ...context.jornada.division, registrarParticipaciones: true, registrarTarjetas: false } } })
+    await expect(writeResultInTransaction(tx as any, 'match-1', {
+      expectedVersion: 3, estado: 'FINALIZADO', golesLocal: 0, golesVisitante: 0, allocations: [],
+      participaciones: [{ ladoMarcador: 'LOCAL', jugadorId: 'player-1' }],
+      tarjetas: [{ ladoMarcador: 'LOCAL', jugadorId: 'player-1', amarillas: 1, rojaDirecta: false }],
+    })).rejects.toThrow('Activa el registro de tarjetas')
+    expect(tx.partido.updateMany).not.toHaveBeenCalled()
+  })
+
+  it('con tarjetas apagadas conserva la roja al corregir las asistencias', async () => {
+    const tx = createTx()
+    tx.partido.findUnique.mockReset().mockResolvedValue({ ...context, jornada: { division: { ...context.jornada.division, registrarParticipaciones: true, registrarTarjetas: false } } })
+    const historical = { jugadorId: 'player-1', jugadorIdSnapshot: 'player-1', equipoId: 'team-local', equipoIdSnapshot: 'team-local', ladoMarcador: 'LOCAL', jugadorNombre: 'Ana', equipoNombre: 'Locales', dorsal: 9, amarillas: 0, rojaDirecta: true }
+    tx.participacionPartido.findMany.mockResolvedValueOnce([historical]).mockResolvedValueOnce([historical]).mockResolvedValueOnce([])
+    await writeResultInTransaction(tx as any, 'match-1', {
+      expectedVersion: 3, estado: 'FINALIZADO', golesLocal: 0, golesVisitante: 0, allocations: [],
+      participaciones: [{ ladoMarcador: 'LOCAL', jugadorId: 'player-1' }], tarjetas: [],
+    })
+    expect(tx.participacionPartido.createMany).toHaveBeenCalledWith({ data: [expect.objectContaining({ rojaDirecta: true })] })
+  })
+
+  it('con tarjetas apagadas impide borrar una expulsión quitando su asistencia', async () => {
+    const tx = createTx()
+    tx.partido.findUnique.mockReset().mockResolvedValue({ ...context, jornada: { division: { ...context.jornada.division, registrarParticipaciones: true, registrarTarjetas: false } } })
+    tx.participacionPartido.findMany.mockResolvedValue([{ jugadorIdSnapshot: 'player-1', ladoMarcador: 'LOCAL' }])
+    await expect(writeResultInTransaction(tx as any, 'match-1', {
+      expectedVersion: 3, estado: 'FINALIZADO', golesLocal: 0, golesVisitante: 0, allocations: [], participaciones: [],
+    })).rejects.toThrow('tarjetas históricas')
+    expect(tx.partido.updateMany).not.toHaveBeenCalled()
+  })
+
+  it('rechaza una excepción sin la identidad del dueño', async () => {
+    await expect(writeResultInTransaction(createTx() as any, 'match-1', {
+      expectedVersion: 3, estado: 'FINALIZADO', golesLocal: 0, golesVisitante: 0, allocations: [], permitirSuspendidos: true,
+    })).rejects.toThrow('Solo el dueño de la liga')
+  })
+
+  it.each([false, true])('valida suspensión y registra autorización del dueño: %s', async (authorize) => {
+    const tx = withParticipationEnabled(createTx())
+    tx.participacionPartido.findMany.mockResolvedValueOnce([]).mockResolvedValueOnce([{
+      jugadorIdSnapshot: 'player-1', jugadorNombre: 'Ana', equipoIdSnapshot: 'team-local', equipoNombre: 'Locales', dorsal: 9,
+      amarillas: 0, rojaDirecta: true, partido: { id: 'anterior', fecha: new Date('2026-07-26T18:00:00Z') },
+    }])
+    ;(tx.partido as any).findMany = vi.fn().mockResolvedValue([])
+    const operation = writeResultInTransaction(tx as any, 'match-1', {
+      expectedVersion: 3, estado: 'FINALIZADO', golesLocal: 0, golesVisitante: 0, allocations: [],
+      participaciones: [{ ladoMarcador: 'LOCAL', jugadorId: 'player-1' }], tarjetas: [], permitirSuspendidos: authorize,
+    }, authorize ? { id: 'owner-1', email: 'owner@test.com', rol: 'LIGA' } : undefined)
+    if (authorize) {
+      await operation
+      expect(tx.participacionPartido.createMany).toHaveBeenCalledWith({ data: [expect.objectContaining({ suspensionAutorizada: true })] })
+    } else {
+      await expect(operation).rejects.toThrow('Jugador suspendido: Ana')
+      expect(tx.partido.updateMany).not.toHaveBeenCalled()
+    }
+  })
+
   it('keeps the resource gate inside the result writer', async () => {
     const tx = createTx()
 
@@ -150,13 +235,14 @@ describe('writeResultInTransaction', () => {
   })
 
   it('stores named snapshots and exactly one unattributed remainder', async () => {
-    const tx = createTx()
+    const tx = withParticipationEnabled(createTx())
     await writeResultInTransaction(tx as any, 'match-1', {
       expectedVersion: 3,
       estado: 'FINALIZADO',
       golesLocal: 3,
       golesVisitante: 1,
       allocations: [{ ladoMarcador: 'LOCAL', jugadorId: 'player-1', cantidad: 2 }],
+      participaciones: [{ ladoMarcador: 'LOCAL', jugadorId: 'player-1' }],
     })
 
     expect(tx.partido.updateMany).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 'match-1', version: 3 } }))
@@ -169,13 +255,13 @@ describe('writeResultInTransaction', () => {
   })
 
   it('rejects over-allocation, duplicate players, invalid membership, and stale versions', async () => {
-    const over = createTx()
+    const over = withParticipationEnabled(createTx())
     await expect(writeResultInTransaction(over as any, 'match-1', {
       expectedVersion: 3, estado: 'FINALIZADO', golesLocal: 1, golesVisitante: 0,
       allocations: [{ ladoMarcador: 'LOCAL', jugadorId: null, cantidad: 2 }],
     })).rejects.toThrow('superar el marcador')
 
-    const duplicate = createTx()
+    const duplicate = withParticipationEnabled(createTx())
     await expect(writeResultInTransaction(duplicate as any, 'match-1', {
       expectedVersion: 3, estado: 'FINALIZADO', golesLocal: 2, golesVisitante: 0,
       allocations: [
@@ -184,11 +270,12 @@ describe('writeResultInTransaction', () => {
       ],
     })).rejects.toThrow('repetir un jugador')
 
-    const invalid = createTx()
+    const invalid = withParticipationEnabled(createTx())
     invalid.divisionJugador.findMany.mockResolvedValue([])
     await expect(writeResultInTransaction(invalid as any, 'match-1', {
       expectedVersion: 3, estado: 'FINALIZADO', golesLocal: 1, golesVisitante: 0,
       allocations: [{ ladoMarcador: 'LOCAL', jugadorId: 'player-1', cantidad: 1 }],
+      participaciones: [{ ladoMarcador: 'LOCAL', jugadorId: 'player-1' }],
     })).rejects.toThrow('no pertenece')
 
     const stale = createTx()
@@ -311,7 +398,7 @@ describe('writeResultInTransaction', () => {
   })
 
   it('keeps a historical scorer after roster removal and distinguishes memberships by team', async () => {
-    const historical = createTx()
+    const historical = withParticipationEnabled(createTx())
     historical.divisionJugador.findMany.mockResolvedValue([])
     historical.anotacionPartido.findMany.mockResolvedValue([{
       jugadorId: 'player-1', equipoId: 'team-local', ladoMarcador: 'LOCAL',
@@ -321,6 +408,7 @@ describe('writeResultInTransaction', () => {
     await writeResultInTransaction(historical as any, 'match-1', {
       expectedVersion: 3, estado: 'FINALIZADO', golesLocal: 1, golesVisitante: 0,
       allocations: [{ ladoMarcador: 'LOCAL', jugadorId: 'player-1', cantidad: 1 }],
+      participaciones: [{ ladoMarcador: 'LOCAL', jugadorId: 'player-1' }],
     })
 
     expect(historical.anotacionPartido.createMany).toHaveBeenCalledWith({ data: [expect.objectContaining({
@@ -359,7 +447,7 @@ describe('writeResultInTransaction', () => {
   })
 
   it('fills legacy null scorer snapshot ids while preserving historical metadata', async () => {
-    const tx = createTx()
+    const tx = withParticipationEnabled(createTx())
     tx.divisionJugador.findMany.mockResolvedValue([{
       jugadorId: 'player-1', equipoId: 'team-local', dorsal: 18,
       jugador: { nombre: 'Ana actual' }, equipo: { nombre: 'Locales actuales' },
@@ -372,6 +460,7 @@ describe('writeResultInTransaction', () => {
     await writeResultInTransaction(tx as any, 'match-1', {
       expectedVersion: 3, estado: 'FINALIZADO', golesLocal: 1, golesVisitante: 0,
       allocations: [{ ladoMarcador: 'LOCAL', jugadorId: 'player-1', cantidad: 1 }],
+      participaciones: [{ ladoMarcador: 'LOCAL', jugadorId: 'player-1' }],
     })
 
     expect(tx.anotacionPartido.createMany).toHaveBeenCalledWith({ data: [expect.objectContaining({
@@ -413,7 +502,7 @@ describe('writeResultInTransaction', () => {
     })).rejects.toThrow('Las notas y los participantes solo pueden guardarse al finalizar el partido')
   })
 
-  it('rejects a scorer outside the saved participation history when the feature is disabled', async () => {
+  it('sin asistencias ignora goleadores nuevos aunque exista historial', async () => {
     const tx = createTx()
     tx.participacionPartido.findMany.mockResolvedValue([
       { jugadorId: 'player-1', jugadorIdSnapshot: null, ladoMarcador: 'LOCAL' },
@@ -421,10 +510,12 @@ describe('writeResultInTransaction', () => {
     await expect(writeResultInTransaction(tx as any, 'match-1', {
       expectedVersion: 3, estado: 'FINALIZADO', golesLocal: 1, golesVisitante: 0,
       allocations: [{ ladoMarcador: 'LOCAL', jugadorId: 'player-other', cantidad: 1 }],
-    })).rejects.toThrow('Activa el registro de participantes')
+    })).resolves.toBeDefined()
+    expect(tx.divisionJugador.findMany).not.toHaveBeenCalled()
+    expect(tx.anotacionPartido.createMany).toHaveBeenCalledWith({ data: [expect.objectContaining({ jugadorId: null, cantidad: 1 })] })
   })
 
-  it('allows a scorer already present in the saved participation history when the feature is disabled', async () => {
+  it('sin asistencias conserva goleadores históricos sin reescribirlos', async () => {
     const tx = createTx()
     tx.participacionPartido.findMany.mockResolvedValue([
       { jugadorId: 'player-1', jugadorIdSnapshot: null, ladoMarcador: 'LOCAL' },
@@ -433,6 +524,7 @@ describe('writeResultInTransaction', () => {
     tx.anotacionPartido.findMany.mockResolvedValue([{
       jugadorId: 'player-1', equipoId: 'team-local', ladoMarcador: 'LOCAL',
       jugadorNombre: 'Ana histórica', equipoNombre: 'Locales', dorsal: 9,
+      cantidad: 1,
     }])
 
     await writeResultInTransaction(tx as any, 'match-1', {
@@ -440,7 +532,8 @@ describe('writeResultInTransaction', () => {
       allocations: [{ ladoMarcador: 'LOCAL', jugadorId: 'player-1', cantidad: 1 }],
     })
 
-    expect(tx.anotacionPartido.createMany).toHaveBeenCalledOnce()
+    expect(tx.anotacionPartido.deleteMany).toHaveBeenCalledWith({ where: { partidoId: 'match-1', jugadorIdSnapshot: null } })
+    expect(tx.anotacionPartido.createMany).not.toHaveBeenCalled()
   })
 
   it('accepts an empty participation list as incomparecencia when enabled', async () => {
@@ -474,7 +567,7 @@ describe('writeResultInTransaction', () => {
   })
 
   it('recreates a deleted scorer using snapshots and null foreign keys', async () => {
-    const tx = createTx()
+    const tx = withParticipationEnabled(createTx())
     tx.divisionJugador.findMany.mockResolvedValue([])
     tx.anotacionPartido.findMany.mockResolvedValue([{
       jugadorId: null, equipoId: null, jugadorIdSnapshot: 'player-deleted', equipoIdSnapshot: 'team-local', ladoMarcador: 'LOCAL',
@@ -484,6 +577,7 @@ describe('writeResultInTransaction', () => {
     await writeResultInTransaction(tx as any, 'match-1', {
       expectedVersion: 3, estado: 'FINALIZADO', golesLocal: 1, golesVisitante: 0,
       allocations: [{ ladoMarcador: 'LOCAL', jugadorId: 'player-deleted', cantidad: 1 }],
+      participaciones: [{ ladoMarcador: 'LOCAL', jugadorId: 'player-deleted' }],
     })
 
     expect(tx.anotacionPartido.createMany).toHaveBeenCalledWith({ data: [expect.objectContaining({
@@ -586,10 +680,11 @@ describe('tabla de goleo desactivada', () => {
   })
 
   it('con el goleo encendido reescribe todo, como siempre', async () => {
-    const tx = createTx()
+    const tx = withParticipationEnabled(createTx())
     await writeResultInTransaction(tx as any, 'match-1', {
       expectedVersion: 3, estado: 'FINALIZADO', golesLocal: 2, golesVisitante: 0,
       allocations: [{ ladoMarcador: 'LOCAL', jugadorId: 'player-1', cantidad: 2 }],
+      participaciones: [{ ladoMarcador: 'LOCAL', jugadorId: 'player-1' }],
     })
 
     expect(tx.anotacionPartido.deleteMany).toHaveBeenCalledWith({ where: { partidoId: 'match-1' } })

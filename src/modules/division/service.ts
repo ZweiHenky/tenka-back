@@ -166,6 +166,9 @@ export const divisionService = {
     maxEquipos: number;
     arbitraje?: number;
     registrarParticipaciones?: boolean;
+    registrarGoleo?: boolean;
+    registrarTarjetas?: boolean;
+    minPartidosEliminatoria?: number;
     usarPenalesEnEmpates?: boolean;
     diasPartido?: string;
     horarioPartido?: string;
@@ -293,6 +296,9 @@ export const divisionService = {
 
     // One locked path for anything that changes what jornada generation validates against.
     const needsLock = data.registrarParticipaciones !== undefined
+      || data.registrarGoleo !== undefined
+      || data.registrarTarjetas !== undefined
+      || data.minPartidosEliminatoria !== undefined
       || data.usarPenalesEnEmpates !== undefined
       || horariosPorCancha !== undefined
       || data.estadoLigaId !== undefined

@@ -4,6 +4,7 @@ import type { PartidoRepository } from './repository.interface';
 import type { AuthenticatedUser } from '../../types/auth';
 import { visibleDivisionWhere } from '../../utils/divisionVisibility';
 import type { Prisma, PrismaClient } from '../../generated/prisma/client';
+import { findSuspensions } from './discipline';
 
 export const exposeAnotacionRead = (anotacion: any) => ({
   id: anotacion.id,
@@ -24,6 +25,9 @@ export const exposeParticipacionRead = (participacion: any) => ({
   jugadorNombre: participacion.jugadorNombre,
   equipoNombre: participacion.equipoNombre,
   dorsal: participacion.dorsal ?? null,
+  amarillas: participacion.amarillas ?? 0,
+  rojaDirecta: participacion.rojaDirecta ?? false,
+  suspensionAutorizada: participacion.suspensionAutorizada ?? false,
 });
 
 export const exposePartidoRead = (partido: any): PartidoEntity => {
@@ -49,8 +53,8 @@ export const exposePartidoReadWithNotas = (partido: any): PartidoEntity => {
 };
 
 const PARTIDO_OWNER_CONTEXT = {
-  jornada: { select: { division: { select: { liga: { select: { userId: true, timeZone: true } } } } } },
-  rondaPlayoff: { select: { division: { select: { liga: { select: { userId: true, timeZone: true } } } } } },
+  jornada: { select: { division: { select: { id: true, liga: { select: { userId: true, timeZone: true } } } } } },
+  rondaPlayoff: { select: { division: { select: { id: true, liga: { select: { userId: true, timeZone: true } } } } } },
 } as const;
 
 function isPartidoOwner(partido: any, actor?: AuthenticatedUser): boolean {
@@ -172,9 +176,10 @@ export const partidoRepository: PartidoRepository = {
       },
       include: PARTIDO_DETAIL_INCLUDE,
     });
-    return partido
-      ? (isPartidoOwner(partido, actor) ? exposePartidoReadWithNotas(partido) : exposePartidoRead(partido))
-      : null;
+    if (!partido) return null;
+    const divisionId = partido.jornada?.division.id ?? partido.rondaPlayoff?.division.id;
+    const suspendidos = divisionId ? await findSuspensions(prisma, divisionId, partido) : [];
+    return { ...(isPartidoOwner(partido, actor) ? exposePartidoReadWithNotas(partido) : exposePartidoRead(partido)), suspendidos };
   },
 
   async findByJornada(jornadaId: string): Promise<PartidoEntity[]> {

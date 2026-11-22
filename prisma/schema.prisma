@@ -1438,9 +1438,9 @@ model Division {
   maxEquipos               Int
   arbitraje                Float     @default(0)
   registrarParticipaciones Boolean   @default(false)
-  /// Tabla de goleo. Encendido por defecto: existió siempre, y apagarlo por omision se la
-  /// quitaria a las divisiones que ya la usan. Apagado congela lo capturado, no lo borra.
-  registrarGoleo           Boolean   @default(true)
+  /// Preferencias conservadas al apagar asistencias; captura efectiva requiere participantes.
+  registrarGoleo           Boolean   @default(false)
+  registrarTarjetas        Boolean   @default(false)
   usarPenalesEnEmpates     Boolean   @default(true)
   /// Partidos de la fase regular que un jugador debe tener para poder alinear en eliminatorias.
   /// **0 = sin requisito**, que es como se comportan todas las divisiones anteriores a este campo.
@@ -1761,6 +1761,9 @@ model ParticipacionPartido {
   jugadorNombre     String
   equipoNombre      String
   dorsal            Int?
+  amarillas         Int          @default(0)
+  rojaDirecta       Boolean      @default(false)
+  suspensionAutorizada Boolean   @default(false)
   createdAt         DateTime     @default(now())
   updatedAt         DateTime     @updatedAt
 

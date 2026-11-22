@@ -1,5 +1,14 @@
 # backend
 
+## Registro de partidos (2026-11-22)
+
+Autoridad: `../docs/MATCH-REGISTRATION.md`. `utils/matchRegistration.ts` exige asistencias para
+capturar goleadores y tarjetas. Las preferencias dependientes se conservan al apagar asistencias;
+el historial se congela y las suspensiones anteriores siguen vigentes. `registrarTarjetas` es una
+preferencia independiente. Divisiones nuevas: los tres registros apagados. Todos los cambios de
+registro/mínimo se serializan con el lock de calendario usado por el writer de resultados.
+Sustituye referencias históricas inferiores a goleo independiente o habilitado por defecto.
+
 ## Política comercial vigente (2026-11-09)
 
 Implementado: Gratis (una liga, hasta tres divisiones, con anuncios) y Plan 1 ($500 MXN/mes, una liga, divisiones ilimitadas, sin anuncios). Plan 2 ($800 MXN, dos ligas) y Plan 3 ($1,000 MXN, tres ligas) siguen reservados, sin catálogo ni permisos de compra. `billing/leaguePlan.ts` resuelve selección persistida y cobertura verificada; los gates administrativos/arbitrales se aplican dentro de la transacción funcional. Al vencer se administran hasta tres divisiones de la liga elegida; el exceso conserva datos y visibilidad en modo lectura. Autoridad: `../docs/MONETIZATION-ADS.md`.

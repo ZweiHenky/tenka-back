@@ -10,6 +10,9 @@ import { validatePlayoffFinalizationSchedule } from './playoffFinalization'
 import type { ResultInput } from './validator'
 import { exposePartidoReadWithNotas } from './repository'
 import { contarPartidosJugados } from '../elegibilidad/service'
+import { findSuspensions } from './discipline'
+import { assertOwnerOrAdmin } from '../../utils/authorization'
+import { matchRegistration } from '../../utils/matchRegistration'
 
 const RESULT_CONTEXT_SELECT = {
   id: true,
@@ -27,8 +30,8 @@ const RESULT_CONTEXT_SELECT = {
   fecha: true,
   fechaFin: true,
   canchaId: true,
-  jornada: { select: { division: { select: { id: true, registrarParticipaciones: true, registrarGoleo: true, minPartidosEliminatoria: true, usarPenalesEnEmpates: true, estadoLiga: { select: { codigo: true } }, liga: { select: { id: true, userId: true, multiplesCanchas: true } } } } } },
-  rondaPlayoff: { select: { division: { select: { id: true, registrarParticipaciones: true, registrarGoleo: true, minPartidosEliminatoria: true, usarPenalesEnEmpates: true, estadoLiga: { select: { codigo: true } }, liga: { select: { id: true, userId: true, multiplesCanchas: true } } } } } },
+  jornada: { select: { division: { select: { id: true, registrarParticipaciones: true, registrarGoleo: true, registrarTarjetas: true, minPartidosEliminatoria: true, usarPenalesEnEmpates: true, estadoLiga: { select: { codigo: true } }, liga: { select: { id: true, userId: true, multiplesCanchas: true } } } } } },
+  rondaPlayoff: { select: { division: { select: { id: true, registrarParticipaciones: true, registrarGoleo: true, registrarTarjetas: true, minPartidosEliminatoria: true, usarPenalesEnEmpates: true, estadoLiga: { select: { codigo: true } }, liga: { select: { id: true, userId: true, multiplesCanchas: true } } } } } },
 } as const
 
 /**
@@ -89,6 +92,12 @@ export async function writeResultInTransaction(
   actor?: AuthenticatedUser,
 ) {
   const { partido, division } = await getResultContext(tx, partidoId)
+  const registration = matchRegistration(division)
+  const cardInput = registration.tarjetas ? input.tarjetas : undefined
+  if (input.permitirSuspendidos) {
+    if (!actor) throw new ValidationError('Solo el dueño de la liga puede autorizar jugadores suspendidos')
+    assertOwnerOrAdmin(actor, division.liga.userId, 'Partido')
+  }
   await gateResultWriteInTransaction(tx, division.id, actor)
   if (partido.version !== input.expectedVersion) {
     throw new ConflictError('El resultado cambió; actualiza los datos y vuelve a intentarlo')
@@ -132,6 +141,15 @@ export async function writeResultInTransaction(
   if (input.estado !== 'FINALIZADO' && (input.notas !== undefined || input.participaciones !== undefined)) {
     throw new ValidationError('Las notas y los participantes solo pueden guardarse al finalizar el partido')
   }
+  if (input.estado !== 'FINALIZADO' && input.tarjetas !== undefined) {
+    throw new ValidationError('Las tarjetas solo pueden guardarse al finalizar el partido')
+  }
+  if (!division.registrarParticipaciones && (input.tarjetas?.length ?? 0) > 0) {
+    throw new ValidationError('Activa el registro de participantes para capturar tarjetas')
+  }
+  if (!registration.tarjetas && division.registrarParticipaciones && (input.tarjetas?.length ?? 0) > 0) {
+    throw new ValidationError('Activa el registro de tarjetas en la configuración de la división')
+  }
 
   // Una división finalizada o cancelada no acepta resultados nuevos, ni desde la app ni desde
   // el enlace del árbitro: los dos caminos pasan por aquí.
@@ -139,7 +157,7 @@ export async function writeResultInTransaction(
 
   // Con el goleo apagado el servidor ignora lo que mande el cliente: ni valida ni escribe
   // atribuciones nuevas. Las ya guardadas se congelan más abajo, no se borran.
-  const goleoActivo = division.registrarGoleo
+  const goleoActivo = registration.goleadores
   const allocations = goleoActivo ? input.allocations : []
 
   const namedKeys = new Set<string>()
@@ -167,6 +185,15 @@ export async function writeResultInTransaction(
   const participationUniquePlayers = new Set<string>()
   const participationPlayerIds: string[] = []
   if (shouldWriteParticipations) {
+    if (!registration.tarjetas) {
+      const frozenCards = await tx.participacionPartido.findMany({
+        where: { partidoId, OR: [{ amarillas: { gt: 0 } }, { rojaDirecta: true }] },
+        select: { jugadorIdSnapshot: true, ladoMarcador: true },
+      })
+      if (frozenCards.some((row) => !participacionList.some((item) => item.jugadorId === row.jugadorIdSnapshot && item.ladoMarcador === row.ladoMarcador))) {
+        throw new ValidationError('Activa el registro de tarjetas para quitar la asistencia de un jugador con tarjetas históricas')
+      }
+    }
     for (const participacion of participacionList) {
       const key = `${participacion.ladoMarcador}:${participacion.jugadorId}`
       if (participationKeys.has(key)) {
@@ -184,6 +211,14 @@ export async function writeResultInTransaction(
       if (!participationKeys.has(`${allocation.ladoMarcador}:${allocation.jugadorId}`)) {
         throw new ValidationError('Todos los goleadores deben estar registrados como participantes del partido')
       }
+    }
+
+    const cardKeys = new Set<string>()
+    for (const tarjeta of cardInput ?? []) {
+      const key = `${tarjeta.ladoMarcador}:${tarjeta.jugadorId}`
+      if (!participationKeys.has(key)) throw new ValidationError('Todos los jugadores con tarjetas deben estar registrados como participantes')
+      if (cardKeys.has(key)) throw new ValidationError('No se puede repetir un jugador en las tarjetas')
+      cardKeys.add(key)
     }
 
     // Mínimo de partidos para alinear en eliminatorias. Solo en el cuadro y solo si la división lo
@@ -258,7 +293,7 @@ export async function writeResultInTransaction(
         { jugadorIdSnapshot: { in: [...participationPlayerIdsSet] } },
       ],
     },
-    select: { jugadorId: true, jugadorIdSnapshot: true, equipoId: true, equipoIdSnapshot: true, ladoMarcador: true, jugadorNombre: true, equipoNombre: true, dorsal: true },
+    select: { jugadorId: true, jugadorIdSnapshot: true, equipoId: true, equipoIdSnapshot: true, ladoMarcador: true, jugadorNombre: true, equipoNombre: true, dorsal: true, amarillas: true, rojaDirecta: true, suspensionAutorizada: true },
   })
   const namedRows = allocations.filter((allocation) => allocation.jugadorId).map((allocation) => {
     const equipoId = teamIds[allocation.ladoMarcador]
@@ -282,6 +317,16 @@ export async function writeResultInTransaction(
     }
   })
 
+  const suspensions = shouldWriteParticipations && participationPlayerIds.length > 0
+    ? await findSuspensions(tx, division.id, partido) : []
+  const suspendedKeys = new Set(suspensions.map((row) => `${row.equipoId}:${row.jugadorId}`))
+  const blocked = participacionList.filter((row) => suspendedKeys.has(`${teamIds[row.ladoMarcador]}:${row.jugadorId}`)
+    && !previousParticipations.some((previous) => (previous.jugadorId ?? previous.jugadorIdSnapshot) === row.jugadorId
+      && previous.ladoMarcador === row.ladoMarcador && previous.suspensionAutorizada))
+  if (blocked.length > 0 && !input.permitirSuspendidos) {
+    const names = blocked.map((row) => suspensions.find((item) => item.jugadorId === row.jugadorId)?.jugadorNombre ?? 'Jugador')
+    throw new ValidationError(`Jugador suspendido: ${names.join(', ')}. Expulsión pendiente de cumplir; no puede participar en este partido`)
+  }
   const participationRows = participacionList.map((participacion) => {
     const equipoId = teamIds[participacion.ladoMarcador]
     const membership = membershipByTeamPlayer.get(`${equipoId}:${participacion.jugadorId}`)
@@ -292,6 +337,10 @@ export async function writeResultInTransaction(
     if (!membership && !previous) {
       throw new ValidationError('El jugador no pertenece al equipo y división correspondientes al partido')
     }
+    const previousParticipation = previousParticipations.find((row) => (row.jugadorId ?? row.jugadorIdSnapshot) === participacion.jugadorId
+      && row.ladoMarcador === participacion.ladoMarcador)
+    const suspended = suspendedKeys.has(`${equipoId}:${participacion.jugadorId}`)
+    const card = cardInput?.find((row) => row.jugadorId === participacion.jugadorId && row.ladoMarcador === participacion.ladoMarcador)
     return {
       partidoId,
       jugadorId: membership ? participacion.jugadorId : (previous?.jugadorId ?? null),
@@ -302,6 +351,9 @@ export async function writeResultInTransaction(
       jugadorNombre: previous?.jugadorNombre ?? membership?.jugador.nombre ?? 'Jugador',
       equipoNombre: previous?.equipoNombre ?? membership?.equipo.nombre ?? 'Equipo',
       dorsal: previous ? previous.dorsal : (membership?.dorsal ?? null),
+      amarillas: cardInput === undefined ? (previousParticipation?.amarillas ?? 0) : (card?.amarillas ?? 0),
+      rojaDirecta: cardInput === undefined ? (previousParticipation?.rojaDirecta ?? false) : (card?.rojaDirecta ?? false),
+      suspensionAutorizada: suspended && (input.permitirSuspendidos === true || previousParticipation?.suspensionAutorizada === true),
     }
   })
 

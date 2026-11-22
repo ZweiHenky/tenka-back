@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { allocationSchema, notasSchema, participacionSchema } from '../partido/validator'
+import { allocationSchema, notasSchema, participacionSchema, tarjetaSchema } from '../partido/validator'
 
 export const refereeResultSchema = z.object({
   expectedVersion: z.number().int().min(0),
@@ -10,6 +10,7 @@ export const refereeResultSchema = z.object({
   estado: z.literal('FINALIZADO'),
   allocations: z.array(allocationSchema).max(198),
   participaciones: z.array(participacionSchema).max(198).optional(),
+  tarjetas: z.array(tarjetaSchema).max(198).optional(),
   notas: notasSchema,
 }).strict()
 

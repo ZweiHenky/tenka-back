@@ -68,6 +68,15 @@ export const notasSchema = z
   .nullable()
   .optional();
 
+export const tarjetaSchema = z.object({
+  ladoMarcador: z.enum(['LOCAL', 'VISITANTE']),
+  jugadorId: z.string().min(1),
+  amarillas: z.number().int().min(0).max(2),
+  rojaDirecta: z.boolean(),
+}).strict().refine((row) => !(row.amarillas === 2 && row.rojaDirecta), {
+  message: 'La expulsión debe ser por doble amarilla o roja directa, no ambas',
+});
+
 export const resultSchema = z.object({
   expectedVersion: z.number().int().min(0),
   estado: z.enum(['FINALIZADO', 'PROGRAMADO', 'SUSPENDIDO']),
@@ -77,6 +86,8 @@ export const resultSchema = z.object({
   penalesVisitante: z.number().int().min(0).max(99).nullable().optional(),
   allocations: z.array(allocationSchema).max(198),
   participaciones: z.array(participacionSchema).max(198).optional(),
+  tarjetas: z.array(tarjetaSchema).max(198).optional(),
+  permitirSuspendidos: z.boolean().optional(),
   notas: notasSchema,
   /**
    * Autoriza alinear en eliminatorias a jugadores que no llegan al mínimo de partidos.

@@ -363,15 +363,14 @@ describe('consultas privadas optimizadas de división', () => {
     expect(mocks.update).not.toHaveBeenCalled();
   });
 
-  // El lock existe para lo que cambia lo que valida la generación de jornadas: horarios,
-  // participaciones y penales. La tabla de goleo no toca la programación.
-  it('no bloquea la liga por cambiar solo la tabla de goleo', async () => {
+  // Capture settings share the result writer's calendar lock so their dependencies change atomically.
+  it('serializa la configuración de goleadores con los resultados', async () => {
     mocks.divisionFindFirst.mockResolvedValue(divisionContext());
 
     await divisionService.update('division-1', { registrarGoleo: false }, owner);
 
     expect(mocks.transaction).toHaveBeenCalledOnce();
-    expect(mocks.acquireLeagueScheduleLock).not.toHaveBeenCalled();
+    expect(mocks.acquireLeagueScheduleLock).toHaveBeenCalledWith(tx, 'liga-1');
     expect(mocks.update).toHaveBeenCalledWith('division-1', { registrarGoleo: false }, tx);
   });
 

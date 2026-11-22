@@ -32,7 +32,7 @@ export const refereeAccessRepository: PartidoRefereeAccessRepository = {
               orderBy: [{ ladoMarcador: 'asc' }, { jugadorNombre: 'asc' }, { id: 'asc' }],
             },
             participaciones: {
-              select: { id: true, jugadorId: true, equipoId: true, ladoMarcador: true, jugadorIdSnapshot: true, equipoIdSnapshot: true, jugadorNombre: true, equipoNombre: true, dorsal: true },
+              select: { id: true, jugadorId: true, equipoId: true, ladoMarcador: true, jugadorIdSnapshot: true, equipoIdSnapshot: true, jugadorNombre: true, equipoNombre: true, dorsal: true, amarillas: true, rojaDirecta: true, suspensionAutorizada: true },
               orderBy: [{ ladoMarcador: 'asc' }, { jugadorNombre: 'asc' }, { id: 'asc' }],
             },
             equipoLocal: { select: { id: true, nombre: true, logo: true } },
@@ -42,9 +42,11 @@ export const refereeAccessRepository: PartidoRefereeAccessRepository = {
               select: {
                 numero: true,
                 division: { select: {
+                  id: true,
                   nombre: true,
                   registrarParticipaciones: true,
                   registrarGoleo: true,
+                  registrarTarjetas: true,
                   usarPenalesEnEmpates: true,
                   liga: { select: { nombre: true, multiplesCanchas: true } },
                   jugadores: { select: { equipoId: true, dorsal: true, jugador: { select: { id: true, nombre: true, foto: true } } } },
@@ -54,9 +56,11 @@ export const refereeAccessRepository: PartidoRefereeAccessRepository = {
             rondaPlayoff: {
               select: {
                 division: { select: {
+                  id: true,
                   nombre: true,
                   registrarParticipaciones: true,
                   registrarGoleo: true,
+                  registrarTarjetas: true,
                   usarPenalesEnEmpates: true,
                   liga: { select: { nombre: true, multiplesCanchas: true } },
                   jugadores: { select: { equipoId: true, dorsal: true, jugador: { select: { id: true, nombre: true, foto: true } } } },

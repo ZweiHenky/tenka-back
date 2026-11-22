@@ -9,6 +9,8 @@ import type { RefereeResultInput } from './validator'
 import { acquireLeagueScheduleLock } from '../../utils/leagueScheduleLock'
 import { gateResultWriteInTransaction, getResultContext, writeResultInTransaction } from '../partido/resultWriter'
 import { observeResourceAccessShadowInTransaction } from '../billing/resourceAccessShadow'
+import { findSuspensions } from '../partido/discipline'
+import { matchRegistration } from '../../utils/matchRegistration'
 
 const LINK_EXPIRY_MS = 4 * 60 * 60 * 1000
 const TOKEN_BYTES = 32
@@ -100,6 +102,7 @@ export const refereeAccessService = {
     const jornada = partido.jornada
     const ronda = partido.rondaPlayoff
     const division = jornada?.division ?? ronda?.division
+    const registration = matchRegistration(division ?? {})
 
     return {
       id: partido.id,
@@ -121,8 +124,12 @@ export const refereeAccessService = {
       notas: partido.notas,
       anotaciones: partido.anotaciones.map(exposeAnotacionRead),
       participaciones: partido.participaciones.map(exposeParticipacionRead),
+      suspendidos: division ? await findSuspensions(prisma, division.id, {
+        ...partido, equipoLocalId: partido.equipoLocal?.id ?? null, equipoVisitanteId: partido.equipoVisitante?.id ?? null,
+      }) : [],
       registrarParticipaciones: division?.registrarParticipaciones ?? false,
-      registrarGoleo: division?.registrarGoleo ?? true,
+      registrarGoleo: registration.goleadores,
+      registrarTarjetas: registration.tarjetas,
       usarPenalesEnEmpates: division?.usarPenalesEnEmpates ?? true,
       jugadoresLocal: (division?.jugadores ?? [])
         .filter((row) => row.equipoId === partido.equipoLocal?.id)

@@ -23,6 +23,7 @@ vi.mock('../../config/database', () => ({
     $transaction: mocks.transaction,
     partidoRefereeAccess: { findUnique: mocks.accessFindUnique },
     partido: { findUnique: mocks.partidoFindUnique },
+    participacionPartido: { findMany: vi.fn().mockResolvedValue([]) },
   },
 }))
 vi.mock('./repository', () => ({
@@ -134,8 +135,10 @@ describe('refereeAccessService.getPartidoByToken', () => {
       notas: undefined,
       anotaciones: [],
       participaciones: [],
+      suspendidos: [],
       registrarParticipaciones: false,
-      registrarGoleo: true,
+      registrarGoleo: false,
+      registrarTarjetas: false,
       usarPenalesEnEmpates: true,
       jugadoresLocal: [],
       jugadoresVisitante: [],

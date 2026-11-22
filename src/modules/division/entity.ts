@@ -5,6 +5,8 @@ export interface DivisionEntity {
   arbitraje: number;
   registrarParticipaciones: boolean;
   registrarGoleo: boolean;
+  registrarTarjetas?: boolean;
+  minPartidosEliminatoria?: number;
   usarPenalesEnEmpates: boolean;
   diasPartido: string | null;
   horarioPartido: string | null;
