@@ -399,6 +399,23 @@ model User {
   billingAccount            BillingAccount?
   managementSelection       BillingManagementSelection?
   freeManagementGrants      FreeManagementGrant[]
+  platformObservations      UserPlatformObservation[]
+}
+
+enum MobilePlatform {
+  ANDROID
+  IOS
+}
+
+model UserPlatformObservation {
+  userId      String
+  platform    MobilePlatform
+  firstSeenAt DateTime @default(now()) @db.Timestamptz(3)
+  lastSeenAt  DateTime @default(now()) @db.Timestamptz(3)
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([userId, platform])
+  @@map("user_platform_observations")
 }
 
 model BillingAccount {

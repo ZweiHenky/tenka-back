@@ -40,6 +40,7 @@ import { elegibilidadRouter } from './modules/elegibilidad/routes';
 import { waitlistRouter } from './modules/waitlist/routes';
 import { billingRouter } from './modules/billing/routes';
 import { revenueCatWebhookRouter } from './modules/billing/webhookRoutes';
+import { adminDashboardRouter } from './modules/admin-dashboard/routes';
 
 export function createApp() {
   const app = express();
@@ -108,6 +109,7 @@ export function createApp() {
   });
 
   app.use('/api/categorias', categoriaRouter);
+  app.use('/api/admin/dashboard', adminDashboardRouter);
   app.use('/api/ligas', disponibilidadCanchaRouter);
   app.use('/api/ligas', ligaRouter);
   app.use('/api/tipos', tipoRouter);

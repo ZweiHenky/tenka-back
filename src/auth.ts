@@ -71,7 +71,9 @@ export const auth = betterAuth({
               env.APPLE_KEY_ID as string,
               env.APPLE_PRIVATE_KEY as string,
             ),
-            ...(env.APPLE_APP_BUNDLE_IDENTIFIER ? { appBundleIdentifier: env.APPLE_APP_BUNDLE_IDENTIFIER } : {}),
+            // Browser tokens use the Service ID; native iPhone tokens use the
+            // bundle ID. Both audiences must be verified by Apple's provider.
+            audience: [env.APPLE_CLIENT_ID as string, env.APPLE_APP_BUNDLE_IDENTIFIER ?? "studio.tenka.app"],
           }),
         }
       : {}),
