@@ -49,8 +49,8 @@ function createTx(overrides?: { partido?: Record<string, unknown> }) {
     },
     divisionJugador: {
       findMany: vi.fn().mockResolvedValue([
-        { jugadorId: 'novato', equipoId: 'team-local', dorsal: 9, jugador: { nombre: 'Novato' }, equipo: { nombre: 'Locales' } },
-        { jugadorId: 'veterano', equipoId: 'team-local', dorsal: 5, jugador: { nombre: 'Veterano' }, equipo: { nombre: 'Locales' } },
+        { jugadorId: 'novato', equipoId: 'team-local', dorsal: 9, jugador: { nombre: 'Novato', foto: 'photo-url', curpRegistradaEn: new Date() }, equipo: { nombre: 'Locales' } },
+        { jugadorId: 'veterano', equipoId: 'team-local', dorsal: 5, jugador: { nombre: 'Veterano', foto: 'photo-url', curpRegistradaEn: new Date() }, equipo: { nombre: 'Locales' } },
       ]),
     },
     jugador: { findMany: vi.fn().mockResolvedValue([{ id: 'novato', nombre: 'Novato' }]) },

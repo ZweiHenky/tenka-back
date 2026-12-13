@@ -191,7 +191,7 @@ const DIVISIONES_INCLUDE = {
 const DIVISIONES_INCLUDE_PUBLIC = {
   ubicacion: UBICACION_SELECT,
   user: {
-    select: { name: true, phoneNumber: true, showPhoneInPublicLeague: true },
+    select: { name: true },
   },
   divisiones: {
     where: PUBLIC_DIVISION_WHERE,
@@ -209,7 +209,7 @@ const DIVISIONES_INCLUDE_PUBLIC = {
 const BASE_INCLUDE = {
   ubicacion: UBICACION_SELECT,
   user: {
-    select: { name: true, phoneNumber: true, showPhoneInPublicLeague: true },
+    select: { name: true },
   },
   divisiones: {
     include: {

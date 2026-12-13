@@ -21,7 +21,7 @@ vi.mock('../../config/database', () => {
   };
   return { prisma: { ...db, $transaction: (fn: (tx: typeof db) => unknown) => fn(db) } };
 });
-import { getAdFreeCoverageForOwner, persistAdFreeSnapshot, reportAdFreeOutcome, startAdFreeAttempt } from './adFreeService';
+import { getAdFreeCoverageForOwner, getAdFreeState, persistAdFreeSnapshot, reportAdFreeOutcome, startAdFreeAttempt } from './adFreeService';
 import { adFreeSnapshot } from '../../test/fixtures/adFree';
 
 describe('ad-free coverage and durable commerce', () => {
@@ -55,6 +55,14 @@ describe('ad-free coverage and durable commerce', () => {
     mocks.account.mockResolvedValue({ id: 'billing-test', detachedAt: now });
     await expect(getAdFreeCoverageForOwner('owner')).resolves.toEqual({ adsSuppressed: false, validUntil: null });
     expect(mocks.coverage).not.toHaveBeenCalled();
+  });
+
+  it('exposes the verification reason so a blocked purchase is actionable', async () => {
+    mocks.coverage.mockResolvedValue({ blockedReason: 'UNKNOWN_PRODUCT', planCode: null });
+    await expect(getAdFreeState('owner')).resolves.toMatchObject({
+      verificationBlocked: true, verificationBlockedReason: 'UNKNOWN_PRODUCT',
+      management: { code: 'FREE' },
+    });
   });
 
   it('rejects purchase while price/store setup remains pending', async () => {
@@ -101,11 +109,11 @@ describe('ad-free coverage and durable commerce', () => {
     expect(mocks.updateMany).not.toHaveBeenCalled();
   });
 
-  it('marks a purchase verified only after canonical evidence, under the account lock', async () => {
+  it.each(['APPLE', 'GOOGLE'] as const)('marks a %s purchase verified only after canonical evidence, under the account lock', async (store) => {
     mocks.attempts.mockResolvedValue([{ id: 'pending', kind: 'PURCHASE', sdkOutcome: 'AMBIGUOUS', createdAt: now }]);
-    await persistAdFreeSnapshot('billing-test', adFreeSnapshot());
+    await persistAdFreeSnapshot('billing-test', adFreeSnapshot('billing-test', store));
     expect(mocks.lock).toHaveBeenCalled();
-    expect(mocks.upsert).toHaveBeenCalledWith(expect.objectContaining({ create: expect.objectContaining({ store: 'GOOGLE', activeUntil: new Date(now.getTime() + 60_000) }) }));
+    expect(mocks.upsert).toHaveBeenCalledWith(expect.objectContaining({ create: expect.objectContaining({ store, planCode: 'PLAN_1', activeUntil: new Date(now.getTime() + 60_000) }) }));
     expect(mocks.update).toHaveBeenCalledWith({ where: { id: 'pending' }, data: { status: 'VERIFIED', terminalAt: now } });
   });
 

@@ -7,7 +7,7 @@ const mocks = vi.hoisted(() => {
     requireRoleMiddleware,
     requireRole: vi.fn(() => requireRoleMiddleware),
     lookupLimiter: vi.fn((_req, _res, next) => next()),
-    lookupByPhone: vi.fn(),
+    lookupByCode: vi.fn(),
   };
 });
 
@@ -30,7 +30,8 @@ vi.mock('./controller', () => ({
     getById: vi.fn(),
     createMe: vi.fn(),
     updateMe: vi.fn(),
-    lookupByPhone: mocks.lookupByPhone,
+    lookupByCode: mocks.lookupByCode,
+    resolveIdentity: vi.fn(),
     create: vi.fn(),
     update: vi.fn(),
     delete: vi.fn(),
@@ -43,7 +44,7 @@ vi.mock('./controller', () => ({
 
 import { jugadorRouter } from './routes';
 
-describe('jugador phone lookup route', () => {
+describe('jugador code lookup route', () => {
   it('is mounted at the specific path with role authorization and its dedicated limiter', () => {
     const layer = (jugadorRouter as any).stack.find((entry: any) =>
       entry.route?.path === '/equipo/:equipoId/buscar' && entry.route?.methods?.post,
@@ -53,7 +54,7 @@ describe('jugador phone lookup route', () => {
     expect(layer.route.stack.map((entry: any) => entry.handle)).toEqual([
       mocks.requireRoleMiddleware,
       mocks.lookupLimiter,
-      mocks.lookupByPhone,
+      mocks.lookupByCode,
     ]);
     expect(mocks.requireRole).toHaveBeenCalledWith('CAPITAN', 'LIGA');
   });

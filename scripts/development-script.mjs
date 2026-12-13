@@ -16,6 +16,8 @@ const scripts = {
   'prepare-billing-migration': 'prisma/prepare-billing-migration.ts',
   'create-legacy-billing-migration-candidate': 'prisma/create-legacy-billing-migration-candidate.ts',
   'rotate-development-billing-account': 'prisma/rotate-development-billing-account.ts',
+  'reset-development-ad-free-attempt': 'prisma/reset-development-ad-free-attempt.ts',
+  'recheck-development-ad-free': 'prisma/recheck-development-ad-free.ts',
   'validate-billing-migration': 'prisma/validate-billing-migration.ts',
   'audit-billing-free-foundation': 'prisma/audit-billing-free-foundation.ts',
   'reconcile-billing-free-foundation': 'prisma/reconcile-billing-free-foundation.ts',

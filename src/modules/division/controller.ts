@@ -39,7 +39,7 @@ export const divisionController = {
       if (!parsed.success) throw new ValidationError(firstIssueMessage(parsed.error));
       const division = await divisionService.create({
         ...parsed.data,
-        fechaInicio: parsed.data.fechaInicio ? new Date(parsed.data.fechaInicio) : undefined,
+        fechaInicio: parsed.data.fechaInicio === null ? null : parsed.data.fechaInicio ? new Date(parsed.data.fechaInicio) : undefined,
         fechaFin: parsed.data.fechaFin ? new Date(parsed.data.fechaFin) : undefined,
       }, req.user!);
       created(res, division, 'Division creada exitosamente');
@@ -54,7 +54,7 @@ export const divisionController = {
       if (!parsed.success) throw new ValidationError(firstIssueMessage(parsed.error));
       const division = await divisionService.update(req.params.id, {
         ...parsed.data,
-        fechaInicio: parsed.data.fechaInicio ? new Date(parsed.data.fechaInicio) : undefined,
+        fechaInicio: parsed.data.fechaInicio === null ? null : parsed.data.fechaInicio ? new Date(parsed.data.fechaInicio) : undefined,
         fechaFin: parsed.data.fechaFin ? new Date(parsed.data.fechaFin) : undefined,
       }, req.user!);
       ok(res, division, 'Division actualizada exitosamente');

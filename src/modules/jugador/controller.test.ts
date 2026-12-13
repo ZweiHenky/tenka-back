@@ -119,17 +119,17 @@ describe('jugadorController.listByDivisionTeam', () => {
   });
 });
 
-describe('jugadorController.lookupByPhone', () => {
+describe('jugadorController.lookupByCode', () => {
   beforeEach(() => vi.clearAllMocks());
 
-  function lookupRequest(actor = owner, telefono: unknown = '+5215512345678', equipoId = 'team-1') {
-    return { params: { equipoId }, body: { telefono }, user: actor } as unknown as Request;
+  function lookupRequest(actor = owner, codigo: unknown = '0123456789ABCDEF0123456789ABCDEF', equipoId = 'team-1') {
+    return { params: { equipoId }, body: { codigo }, user: actor } as unknown as Request;
   }
 
-  it('rejects a non-canonical E.164 phone before ownership or lookup queries', async () => {
+  it('rejects a phone instead of a public code before ownership or lookup queries', async () => {
     const next = vi.fn() as NextFunction;
 
-    await jugadorController.lookupByPhone(lookupRequest(owner, '521 55 1234 5678'), response(), next);
+    await jugadorController.lookupByCode(lookupRequest(owner, '521 55 1234 5678'), response(), next);
 
     expect(next).toHaveBeenCalledWith(expect.objectContaining({ statusCode: 422 }));
     expect(mocks.equipoFindUnique).not.toHaveBeenCalled();
@@ -142,24 +142,24 @@ describe('jugadorController.lookupByPhone', () => {
     const foreign = { id: 'other-1', email: 'other@test.com', rol: 'CAPITAN' as const };
     const foreignNext = vi.fn() as NextFunction;
 
-    await jugadorController.lookupByPhone(lookupRequest(foreign), response(), foreignNext);
-    await jugadorController.lookupByPhone(lookupRequest(owner), response(), vi.fn());
-    await jugadorController.lookupByPhone(lookupRequest(admin), response(), vi.fn());
+    await jugadorController.lookupByCode(lookupRequest(foreign), response(), foreignNext);
+    await jugadorController.lookupByCode(lookupRequest(owner), response(), vi.fn());
+    await jugadorController.lookupByCode(lookupRequest(admin), response(), vi.fn());
 
     expect(foreignNext).toHaveBeenCalledWith(expect.objectContaining({ statusCode: 404, message: 'Equipo no encontrado' }));
     expect(mocks.jugadorFindFirst).toHaveBeenCalledTimes(2);
   });
 
-  it('searches by the linked account verified phone without relying on the legacy player phone', async () => {
+  it('searches only by public code without phone or CURP lookup', async () => {
     mocks.equipoFindUnique.mockResolvedValue({ userId: owner.id });
     mocks.jugadorFindFirst.mockResolvedValue(null);
     const next = vi.fn() as NextFunction;
 
-    await jugadorController.lookupByPhone(lookupRequest(), response(), next);
+    await jugadorController.lookupByCode(lookupRequest(), response(), next);
 
     expect(mocks.jugadorFindFirst).toHaveBeenCalledWith({
       where: {
-        user: { is: { phoneNumber: '+5215512345678', phoneNumberVerified: true } },
+        codigoPublico: '0123456789ABCDEF0123456789ABCDEF',
       },
       select: {
         id: true, nombre: true, foto: true, posicion: true,
@@ -168,7 +168,7 @@ describe('jugadorController.lookupByPhone', () => {
     });
     expect(next).toHaveBeenCalledWith(expect.objectContaining({
       statusCode: 404,
-      message: 'No encontramos un perfil de jugador con este teléfono',
+      message: 'No encontramos un perfil de jugador con este código',
     }));
   });
 
@@ -183,7 +183,7 @@ describe('jugadorController.lookupByPhone', () => {
     });
     const res = response();
 
-    await jugadorController.lookupByPhone(lookupRequest(), res, vi.fn());
+    await jugadorController.lookupByCode(lookupRequest(), res, vi.fn());
 
     expect(res.json).toHaveBeenCalledWith({ success: true, data: {
       id: 'player-1', nombre: 'Player', foto: 'photo-url', posicion: 'MEDIO', yaPertenece, dorsal,
@@ -344,12 +344,14 @@ describe('jugadorController division roster management', () => {
       division: { liga: { userId: leagueOwner.id } },
     });
     mocks.membershipFindUnique.mockResolvedValue({ jugadorId: 'player-1', dorsal: 10 });
+    mocks.jugadorFindUnique.mockResolvedValue({ nombre: 'Player', foto: 'photo-url', curpRegistradaEn: new Date() });
     mocks.divisionJugadorCreate.mockResolvedValue({
       divisionId: 'division-1', equipoId: 'team-1', jugadorId: 'player-1', dorsal: 10,
       jugador: { id: 'player-1', nombre: 'Player', showPhoneInPublicProfile: false },
     });
     mocks.transaction.mockImplementation((work) => work({
       divisionEquipo: { findUnique: mocks.divisionEquipoFindUnique },
+      jugador: { findUnique: mocks.jugadorFindUnique },
       equipoJugador: { findUnique: mocks.membershipFindUnique },
       divisionJugador: { create: mocks.divisionJugadorCreate, delete: mocks.divisionJugadorDelete },
     }));
@@ -426,6 +428,14 @@ describe('jugadorController division roster management', () => {
     await jugadorController.assignToDivision(assignRequest(leagueOwner), response(), next);
 
     expect(next).toHaveBeenCalledWith(expect.objectContaining({ statusCode: 422, message: 'El jugador debe pertenecer al equipo' }));
+    expect(mocks.divisionJugadorCreate).not.toHaveBeenCalled();
+  });
+
+  it('rejects a legacy player without CURP before creating a division registration', async () => {
+    mocks.jugadorFindUnique.mockResolvedValue({ nombre: 'Legacy player', foto: 'photo-url', curpRegistradaEn: null });
+    const next = vi.fn() as NextFunction;
+    await jugadorController.assignToDivision(assignRequest(leagueOwner), response(), next);
+    expect(next).toHaveBeenCalledWith(expect.objectContaining({ statusCode: 422, message: expect.stringContaining('completar CURP y foto') }));
     expect(mocks.divisionJugadorCreate).not.toHaveBeenCalled();
   });
 

@@ -1,19 +1,11 @@
 import { betterAuth } from "better-auth"
 import { prismaAdapter } from "better-auth/adapters/prisma"
 import { expo } from "@better-auth/expo"
-import { phoneNumber } from "better-auth/plugins/phone-number"
 import { importPKCS8, SignJWT } from "jose"
 import { prisma } from "./config/database"
 import { env, getCorsAllowedOrigins } from "./config/env"
-import { createPhoneOtpDelivery } from "./utils/phoneOtp"
-import { preventOtpForRegisteredPhone } from "./plugins/otpUniqueness"
 
 const isProduction = env.APP_ENV === "production"
-const deliverPhoneOtp = createPhoneOtpDelivery(env.PHONE_OTP_MODE, {
-  accountSid: env.TWILIO_ACCOUNT_SID as string,
-  authToken: env.TWILIO_AUTH_TOKEN as string,
-  fromNumber: env.TWILIO_PHONE_NUMBER as string,
-})
 
 async function generateAppleClientSecret(clientId: string, teamId: string, keyId: string, privateKey: string): Promise<string> {
   const key = await importPKCS8(privateKey, "ES256")
@@ -98,12 +90,5 @@ export const auth = betterAuth({
   },
   plugins: [
     expo(),
-    phoneNumber({
-      sendOTP: async ({ phoneNumber: phone, code }) => deliverPhoneOtp(phone, code),
-      expiresIn: 5 * 60,
-      allowedAttempts: 5,
-      phoneNumberValidator: (phone) => /^\+[1-9]\d{7,14}$/.test(phone),
-    }),
-    preventOtpForRegisteredPhone(),
   ],
 })

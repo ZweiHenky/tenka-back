@@ -1,5 +1,17 @@
 # backend
 
+## Identidad de jugadores por CURP (2026-12-10)
+
+Autoridad: `../docs/PLAYER-IDENTITY.md`. Sustituye las referencias históricas a perfil por teléfono/OTP inferiores. Better Auth solo conserva acceso social; el plugin de teléfono está retirado. `Jugador.userId` sigue siendo único; `JugadorIdentidad.curpFingerprint` es HMAC-SHA-256 único, privado y separado del DTO deportivo. Requiere `CURP_HMAC_KEY` dedicada, estable, por ambiente, sin fallback a auth. Nunca incluir `identidad` en respuestas ni registrar CURP/huella. `codigoPublico` sirve para búsqueda/QR, sin conceder acceso. CURP no acredita identidad verificada: revisión humana presencial. Nuevas inscripciones y asistencias requieren CURP registrada y foto; snapshots previos se conservan. Soporte resuelve correcciones/vinculación mediante `PATCH /api/jugadores/:id/identity` ADMIN-only con auditoría atómica. Migración aditiva `20261210120000_player_curp_identity`, no ejecutar producción automáticamente.
+
+## Inicio opcional por división
+
+`Division.fechaInicio` se usa como día civil: la API acepta `YYYY-MM-DD`, ISO legacy, omisión y
+`null` para quitar. El componente UTC de fecha conserva el día; los partidos se convierten con la
+zona horaria de la liga. Solo la primera jornada sustituye el mínimo de mañana por el inicio elegido
+(puede empezar ese mismo día). Editar el inicio no mueve partidos existentes. Su escritura toma el
+lock de calendario y generación relee el campo dentro del lock para detectar planes obsoletos.
+
 ## Registro de partidos (2026-11-22)
 
 Autoridad: `../docs/MATCH-REGISTRATION.md`. `utils/matchRegistration.ts` exige asistencias para

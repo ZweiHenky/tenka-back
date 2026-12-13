@@ -155,7 +155,9 @@ async function readRevenueCatCustomer(
       subscription.entitlements.next_page = null;
 
       const transactionRows: z.output<typeof revenueCatTransactionListSchema>['items'] = [];
-      if (subscription.store === 'play_store') {
+      // RevenueCat exposes transactions for both stores; Plan 1 verification
+      // needs the purchased product identifier, including for App Store purchases.
+      if (subscription.store === 'play_store' || subscription.store === 'app_store') {
         nextUrl = `${API_ORIGIN}/v2/projects/${encodeURIComponent(projectId)}`
           + `/subscriptions/${encodeURIComponent(subscription.id)}/transactions?limit=100&sort=purchased_at&direction=asc`;
         while (nextUrl) {

@@ -3,6 +3,12 @@ import { describe, expect, it } from 'vitest';
 import { loggerOptions } from './logger';
 
 describe('logger redaction', () => {
+  it('redacts CURP input, fingerprints and their dedicated key', () => {
+    let output = '';
+    const testLogger = pino({ ...loggerOptions, level: 'info' }, { write: (chunk: string) => { output += chunk; } });
+    testLogger.info({ curp: 'private-curp', curpFingerprint: 'private-digest', CURP_HMAC_KEY: 'private-key', req: { body: { curp: 'request-private-curp' } } });
+    for (const value of ['private-curp', 'private-digest', 'private-key', 'request-private-curp']) expect(output).not.toContain(value);
+  });
   it('does not serialize authorization, identity, or provider secret values', () => {
     let output = '';
     const destination = { write: (chunk: string) => { output += chunk; } };

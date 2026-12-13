@@ -78,6 +78,15 @@ describe('createDivisionSchema', () => {
 });
 
 describe('updateDivisionSchema', () => {
+  it('acepta un día civil, ISO legacy, omisión y eliminación explícita de la fecha', () => {
+    for (const fechaInicio of ['2026-12-06', '2026-12-06T00:00:00.000Z', undefined, null]) {
+      expect(updateDivisionSchema.safeParse({ fechaInicio }).success).toBe(true);
+      expect(createDivisionSchema.safeParse({ ...base, horariosPorCancha: rows, fechaInicio }).success).toBe(true);
+    }
+    for (const fechaInicio of ['2026-02-30', '2026-13-06', '06/12/2026', '']) {
+      expect(updateDivisionSchema.safeParse({ fechaInicio }).success).toBe(false);
+    }
+  });
   it('acepta volver a horario compartido con un arreglo vacío', () => {
     const result = updateDivisionSchema.safeParse({
       diasPartido: 'L,J',

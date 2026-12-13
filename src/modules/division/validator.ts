@@ -2,6 +2,9 @@ import { z } from 'zod';
 import { premiosSchema } from '../premio/validator';
 import { parseConfiguredRanges } from '../../utils/timeRanges';
 
+// A start date is a civil calendar day. Keep accepting ISO timestamps from older clients.
+const startDateSchema = z.union([z.string().date(), z.string().datetime()]).nullable().optional();
+
 /** Days + time range this division plays on ONE court. Absent court = it does not play there. */
 const courtScheduleSchema = z.object({
   canchaId: z.string().min(1),
@@ -43,7 +46,7 @@ export const createDivisionSchema = z.object({
   // creación de partido fallan al no poder calcular el fin de cada partido.
   duracionPartido: z.number().int().min(1),
   descanso: z.number().int().min(0).optional(),
-  fechaInicio: z.string().datetime().optional(),
+  fechaInicio: startDateSchema,
   fechaFin: z.string().datetime().optional(),
   estadoLigaId: z.string().optional(),
   ligaId: z.string(),
@@ -79,7 +82,7 @@ export const updateDivisionSchema = z.object({
   horariosPorCancha: z.array(courtScheduleSchema).max(50).optional(),
   duracionPartido: z.number().int().min(1).optional(),
   descanso: z.number().int().min(0).optional(),
-  fechaInicio: z.string().datetime().optional(),
+  fechaInicio: startDateSchema,
   fechaFin: z.string().datetime().optional(),
   estadoLigaId: z.string().optional(),
   ligaId: z.string().optional(),

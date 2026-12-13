@@ -78,6 +78,8 @@ export const TEAMS = [
 ];
 
 export function mockDivision(opts?: {
+  fechaInicio?: Date | null;
+  timeZone?: string;
   maxEquipos?: number;
   diasPartido?: string | null;
   horarioPartido?: string | null;
@@ -96,13 +98,14 @@ export function mockDivision(opts?: {
     if (query.select?.liga && Object.keys(query.select).length === 1) return { liga: { userId: owner.id } };
     return {
       maxEquipos: opts?.maxEquipos ?? 7,
+      fechaInicio: opts?.fechaInicio ?? null,
       diasPartido: opts?.diasPartido ?? null,
       horarioPartido: opts && 'horarioPartido' in opts ? opts.horarioPartido! : '00:00 - 23:59',
       duracionPartido: opts && 'duracionPartido' in opts ? opts.duracionPartido! : 90,
       ligaId: 'liga-1',
       estadoLiga: { codigo: opts?.estadoCodigo ?? 'EN_CURSO' },
       canchaHorarios: opts?.canchaHorarios ?? [],
-      liga: { userId: owner.id, multiplesCanchas: opts?.multiplesCanchas ?? false },
+      liga: { userId: owner.id, multiplesCanchas: opts?.multiplesCanchas ?? false, timeZone: opts?.timeZone },
     };
   });
 }

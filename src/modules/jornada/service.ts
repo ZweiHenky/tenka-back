@@ -453,6 +453,7 @@ export const jornadaService = {
       where: { id: divisionId },
       select: {
         diasPartido: true,
+        fechaInicio: true,
         horarioPartido: true,
         duracionPartido: true,
         ligaId: true,
@@ -483,6 +484,11 @@ export const jornadaService = {
     }
 
     const existing = await jornadaRepository.findGenerationHistory(divisionId);
+    // fechaInicio stores a calendar day (UTC date component), not a match instant.
+    // Only the first jornada uses it; subsequent jornadas retain their existing rules.
+    const initialDate = existing.length === 0 ? division.fechaInicio?.toISOString().slice(0, 10) : undefined;
+    const minimumDate = initialDate ? civilToInstant(initialDate, '00:00', division.liga.timeZone) : tomorrowDate();
+    const minimumDateLabel = initialDate ? `la fecha de inicio (${initialDate})` : 'mañana';
     const preflightHistoryFingerprint = generationHistoryFingerprint(existing);
     const nextNumero = existing.length > 0 ? Math.max(...existing.map(j => j.numero)) + 1 : 1;
 
@@ -607,8 +613,8 @@ export const jornadaService = {
             const fechaMatch = slot.fecha.match(/^(\d{4})-(\d{2})-(\d{2})$/);
             if (fechaMatch) {
               const fecha = civilToInstant(slot.fecha, `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`, division.liga.timeZone);
-              if (fecha < tomorrowDate()) {
-                throw new ValidationError(`La fecha del partido de eliminatoria ${slot.partidoId} (${slot.fecha}) no puede ser antes de mañana`);
+              if (fecha < minimumDate) {
+                throw new ValidationError(`La fecha del partido de eliminatoria ${slot.partidoId} (${slot.fecha}) no puede ser antes de ${minimumDateLabel}`);
               }
               const fechaFinPlayoff = division.duracionPartido ? addMinutes(fecha, division.duracionPartido) : undefined;
               pendingPlayoffUpdates.push({
@@ -686,8 +692,8 @@ export const jornadaService = {
             fecha.setDate(fecha.getDate() + (parsedDays[dayIdx] - weekStart.getDay()) + weekOffset * 7);
             fecha.setHours(h, m, 0, 0);
           }
-          if (fecha && fecha < tomorrowDate()) {
-            throw new ValidationError(`La fecha del slot #${i} (${slot.fecha || 'sin fecha'}) no puede ser antes de mañana`);
+          if (fecha && fecha < minimumDate) {
+            throw new ValidationError(`La fecha del slot #${i} (${slot.fecha || 'sin fecha'}) no puede ser antes de ${minimumDateLabel}`);
           }
 
             if (slot.tipo === 'amistoso' && !playoffMode && (!slot.equipoLocalId || slot.equipoLocalId === 'DESCANSO' || !slot.equipoVisitanteId || slot.equipoVisitanteId === 'DESCANSO')) {
@@ -1055,6 +1061,7 @@ export const jornadaService = {
             where: { id: divisionId },
             select: {
               ligaId: true,
+              fechaInicio: true,
               diasPartido: true,
               horarioPartido: true,
               duracionPartido: true,
@@ -1064,6 +1071,9 @@ export const jornadaService = {
           });
           if (!lockedDivision || lockedDivision.ligaId !== division.ligaId) {
             throw new ValidationError('La división cambió mientras se generaba la jornada; vuelve a intentarlo');
+          }
+          if (lockedDivision.fechaInicio?.getTime() !== division.fechaInicio?.getTime()) {
+            throw new StaleGenerationPlanError();
           }
           const lockedHistory = await jornadaRepository.findGenerationHistory(divisionId, tx);
            if (generationHistoryFingerprint(lockedHistory) !== preflightHistoryFingerprint) {

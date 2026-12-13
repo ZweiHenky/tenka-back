@@ -14,11 +14,12 @@ router.get('/:id', jugadorController.getById);
 router.use(requireAuth);
 router.post('/me', jugadorController.createMe);
 router.patch('/me', jugadorController.updateMe);
+router.patch('/:id/identity', requireRole('ADMINISTRADOR'), jugadorController.resolveIdentity);
 router.post(
   '/equipo/:equipoId/buscar',
   requireRole('CAPITAN', 'LIGA'),
   playerPhoneLookupLimiter,
-  jugadorController.lookupByPhone,
+  jugadorController.lookupByCode,
 );
 router.post('/', requireRole('CAPITAN', 'LIGA'), jugadorController.create);
 router.patch('/:id', requireRole('CAPITAN', 'LIGA'), jugadorController.update);

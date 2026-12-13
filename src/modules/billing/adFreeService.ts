@@ -88,6 +88,7 @@ export async function getAdFreeState(userId: string) {
     enabled: env.BILLING_AD_FREE_ENABLED, billingAccountId: account?.id ?? null,
     coverage: { adsSuppressed: covered, validUntil: covered ? management.paidUntil : null }, store: coverage?.store ?? null,
     willRenew: coverage?.willRenew ?? null, verificationBlocked: !!coverage?.blockedReason,
+    verificationBlockedReason: coverage?.blockedReason ?? null,
     activeAttempt: attempt, purchasesEnabled: await purchasesEnabled(),
     catalog: { version: AD_FREE_CATALOG_VERSION, planCode: 'PLAN_1', entitlement: AD_FREE_ENTITLEMENT, billingInterval: 'MONTHLY', products: AD_FREE_PRODUCTS },
   };

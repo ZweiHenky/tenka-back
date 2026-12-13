@@ -30,6 +30,7 @@ import {
   RevenueCatProviderError,
   revenueCatClientInternals,
 } from './revenueCatClient';
+import { evaluateAdFreeSnapshot } from './adFreePolicy';
 
 const PURCHASED_AT = Date.parse('2026-09-01T12:00:00Z');
 const EXPIRES_AT = Date.parse('2026-10-01T12:00:00Z');
@@ -225,9 +226,47 @@ describe('RevenueCat v2 client', () => {
     expect(fetchMock.mock.calls[0][0]).toContain('environment=production');
   });
 
-  it('keeps non-Google subscriptions as evidence without requesting transactions', async () => {
-    const apple = { ...subscription('sub_apple_1'), store: 'app_store' };
-    const fetchMock = vi.fn(() => Promise.resolve(jsonResponse({ items: [apple], next_page: null })));
+  it('loads paginated Apple transactions and verifies the purchased Plan 1 product', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(PURCHASED_AT + 60_000));
+    const apple = {
+      ...subscription('sub_apple_1'), store: 'app_store',
+      entitlements: { items: [{ state: 'active', lookup_key: 'tenka_plan_1' }], next_page: null },
+    };
+    const fetchMock = vi.fn((url: string) => {
+      if (!url.includes('/transactions')) return Promise.resolve(jsonResponse({ items: [apple], next_page: null }));
+      const second = url.includes('starting_after=200000000000001');
+      return Promise.resolve(jsonResponse({
+        items: [{ ...transaction(second ? '200000000000002' : '200000000000001'), product_store_identifier: 'studio.tenka.plan1.monthly.v1' }],
+        next_page: second ? null : '/v2/projects/proj_test/subscriptions/sub_apple_1/transactions?starting_after=200000000000001',
+      }));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const result = await getRevenueCatCustomer('billing_account-1');
+    expect(result.subscriptions[0].transactions.map(({ id }) => id)).toEqual(['200000000000001', '200000000000002']);
+    expect(evaluateAdFreeSnapshot(result, 'billing_account-1', 'sandbox')).toMatchObject({
+      planCode: 'PLAN_1', store: 'APPLE', activeUntil: new Date(EXPIRES_AT), blockedReason: null,
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it('does not verify Apple Plan 1 when transaction evidence is missing', async () => {
+    const apple = {
+      ...subscription('sub_apple_1'), store: 'app_store',
+      entitlements: { items: [{ state: 'active', lookup_key: 'tenka_plan_1' }], next_page: null },
+    };
+    vi.stubGlobal('fetch', vi.fn((url: string) => Promise.resolve(jsonResponse({
+      items: url.includes('/transactions') ? [] : [apple], next_page: null,
+    }))));
+    const result = await getRevenueCatCustomer('billing_account-1');
+    expect(evaluateAdFreeSnapshot(result, 'billing_account-1', 'sandbox')).toMatchObject({
+      planCode: null, blockedReason: 'UNKNOWN_PRODUCT',
+    });
+  });
+
+  it('keeps unsupported stores as evidence without requesting transactions', async () => {
+    const unsupported = { ...subscription('sub_other_1'), store: 'amazon' };
+    const fetchMock = vi.fn(() => Promise.resolve(jsonResponse({ items: [unsupported], next_page: null })));
     vi.stubGlobal('fetch', fetchMock);
     const result = await getRevenueCatCustomer('billing_account-1');
     expect(result.subscriptions[0].transactions).toEqual([]);

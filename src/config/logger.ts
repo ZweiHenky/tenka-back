@@ -10,6 +10,8 @@ export const loggerOptions = {
   },
   redact: {
     paths: [
+      'curp', '*.curp', 'curpFingerprint', '*.curpFingerprint',
+      'CURP_HMAC_KEY', '*.CURP_HMAC_KEY', 'req.body.curp',
       'req.headers.authorization',
       'req.headers.cookie',
       'res.headers.set-cookie',

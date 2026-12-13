@@ -176,7 +176,7 @@ export const divisionService = {
     premios?: PremioInput[];
     duracionPartido?: number;
     descanso?: number;
-    fechaInicio?: Date;
+    fechaInicio?: Date | null;
     fechaFin?: Date;
     estadoLigaId?: string;
     ligaId: string;
@@ -296,6 +296,7 @@ export const divisionService = {
 
     // One locked path for anything that changes what jornada generation validates against.
     const needsLock = data.registrarParticipaciones !== undefined
+      || data.fechaInicio !== undefined
       || data.registrarGoleo !== undefined
       || data.registrarTarjetas !== undefined
       || data.minPartidosEliminatoria !== undefined

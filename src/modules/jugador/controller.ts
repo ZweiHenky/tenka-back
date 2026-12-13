@@ -3,7 +3,9 @@ import { prisma } from '../../config/database';
 import { ok, created, noContent } from '../../utils/response';
 import { AppError, ConflictError, ForbiddenError, NotFoundError, ValidationError } from '../../utils/errors';
 import { assertOwnerOrAdmin, isAdmin } from '../../utils/authorization';
-import { assignJugadorSchema, createJugadorSchema, createMeSchema, divisionJugadorSchema, lookupJugadorByPhoneSchema, updateJugadorSchema, updateMeSchema } from './validator';
+import { assignJugadorSchema, createJugadorSchema, createMeSchema, divisionJugadorSchema, lookupJugadorByCodeSchema, resolveIdentitySchema, updateJugadorSchema, updateMeSchema } from './validator';
+import { env } from '../../config/env';
+import { fingerprintCurp, safeIdentityFailure } from './identity';
 import { mediaService } from '../media/service';
 import { visibleDivisionWhere } from '../../utils/divisionVisibility';
 import { parsePagination } from '../../utils/pagination';
@@ -14,7 +16,8 @@ import { jugadorService } from './service';
 function sanitizePublic(jugador: any) {
   return {
     ...jugador,
-    telefono: jugador.showPhoneInPublicProfile ? jugador.telefono : null,
+    telefono: null,
+    showPhoneInPublicProfile: false,
     userId: undefined,
     fotoPublicId: undefined,
   };
@@ -33,6 +36,34 @@ const jugadorInclude = {
 } as const;
 
 export const jugadorController = {
+  // Support-only: identity evidence is reviewed offline. Knowing a CURP never
+  // authorizes this route and never auto-links someone else's profile.
+  async resolveIdentity(req: Request, res: Response, next: NextFunction) {
+    try {
+      if (!isAdmin(req.user!)) throw new ForbiddenError('Solo soporte puede resolver identidades');
+      const p = resolveIdentitySchema.safeParse(req.body);
+      if (!p.success) throw new ValidationError(firstIssueMessage(p.error));
+      const curpFingerprint = fingerprintCurp(p.data.curp, env.CURP_HMAC_KEY);
+      const result = await prisma.$transaction(async (tx) => {
+        await mediaService.lockAttachmentTarget(tx, 'jugador', req.params.id);
+        const player = await tx.jugador.findUnique({ where: { id: req.params.id } });
+        if (!player) throw new NotFoundError('Jugador');
+        if (!player.foto || player.nombre.trim().length < 3) throw new ValidationError('Completa nombre y foto antes de resolver la identidad');
+        if (p.data.action !== 'CORRECTION' && !p.data.userId) throw new ValidationError('Indica la cuenta a vincular');
+        if (p.data.userId && !await tx.user.findUnique({ where: { id: p.data.userId }, select: { id: true } })) throw new NotFoundError('Usuario');
+        await tx.jugadorIdentidad.upsert({ where: { jugadorId: player.id }, create: { jugadorId: player.id, curpFingerprint }, update: { curpFingerprint } });
+        const updated = await tx.jugador.update({ where: { id: player.id }, data: {
+          ...(p.data.userId && { userId: p.data.userId }), curpRegistradaEn: player.curpRegistradaEn ?? new Date(), identityUpdatedAt: new Date(),
+        }, include: jugadorInclude });
+        await tx.jugadorIdentityAudit.create({ data: { jugadorIdSnapshot: player.id, actorIdSnapshot: req.user!.id, action: p.data.action } });
+        return updated;
+      });
+      ok(res, result, 'Identidad resuelta por soporte');
+    } catch (e: any) {
+      if (e?.code === 'P2002') next(new ConflictError('La CURP o la cuenta ya están vinculadas a otro perfil; revisa el conflicto antes de continuar'));
+      else next(safeIdentityFailure(e));
+    }
+  },
   async list(req: Request, res: Response, next: NextFunction) {
     try {
       const { equipoId, search } = req.query;
@@ -69,20 +100,19 @@ export const jugadorController = {
     try {
       const p = createJugadorSchema.safeParse(req.body);
       if (!p.success) throw new ValidationError(firstIssueMessage(p.error));
-      const { equipoId, dorsal, photoAssetId, ...jugadorData } = p.data;
+      const { equipoId, dorsal, photoAssetId, curp, ...jugadorData } = p.data;
       await assertTeamOwner(equipoId, req);
+      if (!isAdmin(req.user!)) throw new ForbiddenError('Agrega al jugador usando el código de su perfil');
+      const curpFingerprint = fingerprintCurp(curp, env.CURP_HMAC_KEY);
 
       const jugador = await prisma.$transaction(async (tx) => {
-        const existing = await tx.jugador.findUnique({ where: { telefono: jugadorData.telefono } });
-        if (existing) {
-          await tx.equipoJugador.create({ data: { equipoId, jugadorId: existing.id, dorsal } });
-          await tx.divisionJugador.updateMany({ where: { equipoId, jugadorId: existing.id }, data: { dorsal } });
-          return tx.jugador.findUniqueOrThrow({ where: { id: existing.id }, include: jugadorInclude });
-        }
         const media = await mediaService.prepareAttachment(tx, photoAssetId, req.user!.id, 'PLAYER_PHOTO');
+        if (!media?.url) throw new ValidationError('La foto del rostro es obligatoria');
         return tx.jugador.create({
           data: {
             ...jugadorData,
+            curpRegistradaEn: new Date(), identityUpdatedAt: new Date(),
+            identidad: { create: { curpFingerprint } },
             ...(media && { foto: media.url, fotoPublicId: media.publicId }),
             equipos: { create: { equipoId, dorsal } },
           },
@@ -92,8 +122,8 @@ export const jugadorController = {
       signalBackgroundJob('media-deletion');
       created(res, jugador, 'Jugador creado exitosamente');
     } catch (e: any) {
-      if (e?.code === 'P2002') next(new ConflictError('Ese jugador ya está en este equipo o el dorsal ya está usado'));
-      else next(e);
+      if (e?.code === 'P2002') next(new ConflictError('La CURP ya está registrada o el dorsal está ocupado; contacta a soporte'));
+      else next(safeIdentityFailure(e));
     }
   },
 
@@ -102,6 +132,7 @@ export const jugadorController = {
       const p = updateJugadorSchema.safeParse(req.body);
       if (!p.success) throw new ValidationError(firstIssueMessage(p.error));
       const { equipoId, dorsal, photoAssetId, ...jugadorData } = p.data;
+      if (photoAssetId === null) throw new ValidationError('La foto del rostro es obligatoria; puedes reemplazarla pero no quitarla');
 
       if (!isAdmin(req.user!)) {
         if (!equipoId || dorsal == null || Object.keys(jugadorData).length > 0 || photoAssetId !== undefined) {
@@ -129,7 +160,7 @@ export const jugadorController = {
           await tx.divisionJugador.updateMany({ where: { equipoId, jugadorId: req.params.id }, data: { dorsal } });
         }
         return Object.keys(jugadorData).length > 0 || media
-          ? tx.jugador.update({ where: { id: req.params.id }, data: { ...jugadorData, ...(media && { foto: media.url, fotoPublicId: media.publicId }) }, include: jugadorInclude })
+          ? tx.jugador.update({ where: { id: req.params.id }, data: { ...jugadorData, ...(media && { foto: media.url, fotoPublicId: media.publicId }), ...((jugadorData.nombre || media) && { identityUpdatedAt: new Date() }) }, include: jugadorInclude })
           : tx.jugador.findUniqueOrThrow({ where: { id: req.params.id }, include: jugadorInclude });
       });
       signalBackgroundJob('media-deletion');
@@ -205,15 +236,15 @@ export const jugadorController = {
     }
   },
 
-  async lookupByPhone(req: Request, res: Response, next: NextFunction) {
+  async lookupByCode(req: Request, res: Response, next: NextFunction) {
     try {
-      const p = lookupJugadorByPhoneSchema.safeParse(req.body);
+      const p = lookupJugadorByCodeSchema.safeParse(req.body);
       if (!p.success) throw new ValidationError(firstIssueMessage(p.error));
       await assertTeamOwner(req.params.equipoId, req);
 
       const jugador = await prisma.jugador.findFirst({
         where: {
-          user: { is: { phoneNumber: p.data.telefono, phoneNumberVerified: true } },
+          codigoPublico: p.data.codigo,
         },
         select: {
           id: true,
@@ -227,7 +258,7 @@ export const jugadorController = {
           },
         },
       });
-      if (!jugador) throw new AppError(404, 'No encontramos un perfil de jugador con este teléfono');
+      if (!jugador) throw new AppError(404, 'No encontramos un perfil de jugador con este código');
 
       const membership = jugador.equipos[0];
       ok(res, {
@@ -327,8 +358,6 @@ export const jugadorController = {
     try {
       const user = await prisma.user.findUnique({ where: { id: req.user!.id } });
       if (!user) throw new ValidationError('Usuario no encontrado');
-      if (!user.phoneNumber || !user.phoneNumberVerified)
-        throw new ValidationError('Debes tener un teléfono verificado para crear un perfil de jugador');
 
       const existing = await prisma.jugador.findUnique({ where: { userId: user.id } });
       if (existing) return ok(res, existing);
@@ -336,36 +365,22 @@ export const jugadorController = {
       const p = createMeSchema.safeParse(req.body);
       if (!p.success) throw new ValidationError(firstIssueMessage(p.error));
 
-      const byPhone = await prisma.jugador.findUnique({ where: { telefono: user.phoneNumber } });
-      if (byPhone) {
-        if (byPhone.userId) throw new ConflictError('Este perfil ya está vinculado a otra cuenta');
-        const linked = await prisma.$transaction(async (tx) => {
-          await mediaService.lockAttachmentTarget(tx, 'jugador', byPhone.id);
-          const current = await tx.jugador.findUniqueOrThrow({ where: { id: byPhone.id }, select: { foto: true, fotoPublicId: true } });
-          const media = await mediaService.prepareAttachment(tx, p.data.photoAssetId, user.id, 'PLAYER_PHOTO', current.foto, current.fotoPublicId);
-          return tx.jugador.update({
-            where: { id: byPhone.id },
-            data: { userId: user.id, ...(media && { foto: media.url, fotoPublicId: media.publicId }) },
-            include: jugadorInclude,
-          });
-        });
-        signalBackgroundJob('media-deletion');
-        return ok(res, linked, 'Perfil de jugador vinculado');
-      }
-
-      const { photoAssetId, ...profileData } = p.data;
+      const { photoAssetId, curp, ...profileData } = p.data;
+      const curpFingerprint = fingerprintCurp(curp, env.CURP_HMAC_KEY);
       const jugador = await prisma.$transaction(async (tx) => {
         const media = await mediaService.prepareAttachment(tx, photoAssetId, user.id, 'PLAYER_PHOTO');
+        if (!media?.url) throw new ValidationError('La foto del rostro es obligatoria');
         return tx.jugador.create({
-          data: { ...profileData, telefono: user.phoneNumber, userId: user.id, ...(media && { foto: media.url, fotoPublicId: media.publicId }) },
+          data: { ...profileData, userId: user.id, foto: media.url, fotoPublicId: media.publicId,
+            curpRegistradaEn: new Date(), identityUpdatedAt: new Date(), identidad: { create: { curpFingerprint } } },
           include: jugadorInclude,
         });
       });
       signalBackgroundJob('media-deletion');
       created(res, jugador, 'Perfil de jugador creado');
     } catch (e: any) {
-      if (e?.code === 'P2002') next(new ConflictError('Ya existe un perfil de jugador para esta cuenta'));
-      else next(e);
+      if (e?.code === 'P2002') next(new ConflictError('Ya existe un perfil para esta cuenta o CURP. Recupera tu perfil o contacta a soporte'));
+      else next(safeIdentityFailure(e));
     }
   },
 
@@ -377,19 +392,34 @@ export const jugadorController = {
       const p = updateMeSchema.safeParse(req.body);
       if (!p.success) throw new ValidationError(firstIssueMessage(p.error));
 
-      const { photoAssetId, ...profileData } = p.data;
+      const { photoAssetId, curp, ...profileData } = p.data;
+      if (photoAssetId === null) throw new ValidationError('La foto del rostro es obligatoria; puedes reemplazarla pero no quitarla');
+      const curpFingerprint = curp ? fingerprintCurp(curp, env.CURP_HMAC_KEY) : undefined;
       const updated = await prisma.$transaction(async (tx) => {
         await mediaService.lockAttachmentTarget(tx, 'jugador', jugador.id);
-        const current = await tx.jugador.findUniqueOrThrow({ where: { id: jugador.id }, select: { foto: true, fotoPublicId: true } });
+        const current = await tx.jugador.findUniqueOrThrow({ where: { id: jugador.id }, select: { foto: true, fotoPublicId: true, curpRegistradaEn: true } });
+        if (curpFingerprint && current.curpRegistradaEn) {
+          const identity = await tx.jugadorIdentidad.findUnique({ where: { jugadorId: jugador.id } });
+          if (identity?.curpFingerprint !== curpFingerprint) throw new ValidationError('Para corregir tu CURP, contacta a soporte');
+        }
+        if (curpFingerprint && !current.curpRegistradaEn) {
+          await tx.jugadorIdentidad.create({ data: { jugadorId: jugador.id, curpFingerprint } });
+        }
         const media = await mediaService.prepareAttachment(tx, photoAssetId, req.user!.id, 'PLAYER_PHOTO', current.foto, current.fotoPublicId);
+        if (curpFingerprint && !(media?.url ?? current.foto)) throw new ValidationError('Completa tu foto del rostro antes de registrar la CURP');
         return tx.jugador.update({
           where: { id: jugador.id },
-          data: { ...profileData, ...(media && { foto: media.url, fotoPublicId: media.publicId }) },
+          data: { ...profileData, ...(media && { foto: media.url, fotoPublicId: media.publicId }),
+            ...(curpFingerprint && !current.curpRegistradaEn && { curpRegistradaEn: new Date() }),
+            ...((curpFingerprint || profileData.nombre || media) && { identityUpdatedAt: new Date() }) },
           include: jugadorInclude,
         });
       });
       signalBackgroundJob('media-deletion');
       ok(res, updated, 'Perfil actualizado');
-    } catch (e) { next(e); }
+    } catch (e: any) {
+      if (e?.code === 'P2002') next(new ConflictError('Esta CURP ya está registrada. Recupera tu perfil o contacta a soporte'));
+      else next(safeIdentityFailure(e));
+    }
   },
 };

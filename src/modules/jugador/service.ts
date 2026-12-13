@@ -5,6 +5,7 @@ import { isAdmin } from '../../utils/authorization';
 import { NotFoundError, ValidationError } from '../../utils/errors';
 import { observeResourceAccessShadowInTransaction } from '../billing/resourceAccessShadow';
 import { jugadorRepository } from './repository';
+import { assertPlayerIdentity } from './identity';
 
 async function assertCanManageDivisionRoster(
   divisionId: string,
@@ -32,6 +33,8 @@ export const jugadorService = {
 
       const teamPlayer = await jugadorRepository.findTeamPlayer(data.equipoId, data.jugadorId, tx);
       if (!teamPlayer) throw new ValidationError('El jugador debe pertenecer al equipo');
+      const player = await tx.jugador.findUnique({ where: { id: data.jugadorId }, select: { nombre: true, foto: true, curpRegistradaEn: true } });
+      assertPlayerIdentity(player);
       return jugadorRepository.createDivisionRosterEntry({ ...data, dorsal: teamPlayer.dorsal }, tx);
     });
   },

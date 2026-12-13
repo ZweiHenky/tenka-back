@@ -25,6 +25,8 @@
     "db:script:prepare-billing-migration": "node scripts/development-script.mjs prepare-billing-migration",
     "db:script:create-legacy-billing-migration-candidate": "node scripts/development-script.mjs create-legacy-billing-migration-candidate",
     "db:script:rotate-development-billing-account": "node scripts/development-script.mjs rotate-development-billing-account",
+    "db:script:reset-development-ad-free-attempt": "node scripts/development-script.mjs reset-development-ad-free-attempt",
+    "db:script:recheck-development-ad-free": "node scripts/development-script.mjs recheck-development-ad-free",
     "db:script:prepare-billing-migration:production": "node scripts/production-billing-script.mjs",
     "db:script:validate-billing-migration": "node scripts/development-script.mjs validate-billing-migration",
     "db:script:audit-billing-free-foundation": "node scripts/development-script.mjs audit-billing-free-foundation",

@@ -1,4 +1,5 @@
 import type { Prisma } from '../../generated/prisma/client'
+import { assertPlayerIdentity } from '../jugador/identity'
 import { ConflictError, NotFoundError, ValidationError } from '../../utils/errors'
 import { assertDivisionWritable } from '../../utils/divisionState'
 import type { AuthenticatedUser } from '../../types/auth'
@@ -267,7 +268,7 @@ export async function writeResultInTransaction(
       jugadorId: true,
       equipoId: true,
       dorsal: true,
-      jugador: { select: { nombre: true } },
+      jugador: { select: { nombre: true, foto: true, curpRegistradaEn: true } },
       equipo: { select: { nombre: true } },
     },
   })
@@ -339,6 +340,8 @@ export async function writeResultInTransaction(
     }
     const previousParticipation = previousParticipations.find((row) => (row.jugadorId ?? row.jugadorIdSnapshot) === participacion.jugadorId
       && row.ladoMarcador === participacion.ladoMarcador)
+    // Existing snapshots remain editable; only a NEW attendance requires identity.
+    if (!previous) assertPlayerIdentity(membership?.jugador ?? null)
     const suspended = suspendedKeys.has(`${equipoId}:${participacion.jugadorId}`)
     const card = cardInput?.find((row) => row.jugadorId === participacion.jugadorId && row.ladoMarcador === participacion.ladoMarcador)
     return {

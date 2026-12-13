@@ -89,8 +89,8 @@ export interface LigaEntity {
   userId: string;
   user?: {
     name: string | null;
-    phoneNumber: string | null;
-    showPhoneInPublicLeague: boolean;
+    phoneNumber?: string | null;
+    showPhoneInPublicLeague?: boolean;
   };
   ubicacion?: {
     id: string;

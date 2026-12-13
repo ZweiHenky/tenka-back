@@ -1539,6 +1539,10 @@ model Jugador {
   telefono                 String?         @unique
   userId                   String?         @unique
   showPhoneInPublicProfile Boolean         @default(false)
+  codigoPublico            String          @unique @default(dbgenerated("upper(replace(gen_random_uuid()::text, '-'::text, ''::text))"))
+  curpRegistradaEn          DateTime?
+  identityUpdatedAt         DateTime?
+  identidad                 JugadorIdentidad?
   user                     User?           @relation("UserJugador", fields: [userId], references: [id])
   createdAt                DateTime        @default(now())
   updatedAt                DateTime        @updatedAt
@@ -1550,6 +1554,27 @@ model Jugador {
   titulosGoleo    DivisionCampeon[]
 
   @@map("jugadores")
+}
+
+// Never include this relation in sporting/public DTOs. No raw CURP is stored.
+model JugadorIdentidad {
+  jugadorId       String   @id
+  curpFingerprint String   @unique
+  createdAt       DateTime @default(now())
+  jugador Jugador @relation(fields: [jugadorId], references: [id], onDelete: Cascade)
+
+  @@map("jugadores_identidades")
+}
+
+model JugadorIdentityAudit {
+  id                String   @id @default(cuid())
+  jugadorIdSnapshot String
+  actorIdSnapshot   String
+  action            String
+  createdAt         DateTime @default(now())
+
+  @@index([jugadorIdSnapshot, createdAt])
+  @@map("jugador_identity_audit")
 }
 
 model EquipoJugador {

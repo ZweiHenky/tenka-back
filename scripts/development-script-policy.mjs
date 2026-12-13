@@ -134,6 +134,28 @@ function developmentBillingRotationOptions(options) {
 }
 
 export function resolveDevelopmentScriptOptions(name, options) {
+  if (name === 'recheck-development-ad-free') {
+    const accounts = options.filter((option) => option.startsWith(BILLING_ACCOUNT_OPTION))
+    const confirmation = '--confirm=recheck-development-ad-free'
+    if (options.length !== 2 || accounts.length !== 1 || !options.includes(confirmation)
+      || !/^billing_[A-Za-z0-9_-]{8,100}$/.test(accounts[0].slice(BILLING_ACCOUNT_OPTION.length))) {
+      throw new Error('Development ad-free recheck requires one canonical account and explicit confirmation')
+    }
+    return { dryRun: false, childArgs: options }
+  }
+  if (name === 'reset-development-ad-free-attempt') {
+    const emails = options.filter((option) => option.startsWith('--email='))
+    const attempts = options.filter((option) => option.startsWith('--attempt-id='))
+    const confirmation = '--confirm=reset-development-ad-free-attempt'
+    if (emails.length !== 1 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emails[0].slice(8))
+      || options.some((option) => !option.startsWith('--email=') && !option.startsWith('--attempt-id=') && option !== confirmation)
+      || attempts.length > 1 || options.filter((option) => option === confirmation).length > 1
+      || (options.includes(confirmation) !== (attempts.length === 1))
+      || (attempts.length === 1 && !/^[A-Za-z0-9_-]{1,100}$/.test(attempts[0].slice(13)))) {
+      throw new Error('Development attempt reset requires --email and, for writes, --attempt-id with explicit confirmation')
+    }
+    return { dryRun: false, childArgs: options }
+  }
   if (name === 'load-billing-catalog' || name === 'approve-activate-billing-catalog') {
     const versions = options.filter((value) => value.startsWith('--manifest='))
     if (versions.length > 1) throw new Error('Development catalog requires one manifest')
