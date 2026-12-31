@@ -14,6 +14,7 @@ import { contarPartidosJugados } from '../elegibilidad/service'
 import { findSuspensions } from './discipline'
 import { assertOwnerOrAdmin } from '../../utils/authorization'
 import { matchRegistration } from '../../utils/matchRegistration'
+import { enqueueMatchResult, resultTeamSelect } from '../notification/matchResult'
 
 const RESULT_CONTEXT_SELECT = {
   id: true,
@@ -268,7 +269,7 @@ export async function writeResultInTransaction(
       jugadorId: true,
       equipoId: true,
       dorsal: true,
-      jugador: { select: { nombre: true, foto: true, curpRegistradaEn: true } },
+      jugador: { select: { nombre: true, foto: true, telefono: true } },
       equipo: { select: { nombre: true } },
     },
   })
@@ -385,14 +386,15 @@ export async function writeResultInTransaction(
   })
   if (updatedCount.count !== 1) throw new ConflictError('El resultado cambió; actualiza los datos y vuelve a intentarlo')
 
+  const teamRows = input.estado === 'FINALIZADO' || partido.estado === 'FINALIZADO'
+    ? await tx.equipo.findMany({
+      where: { id: { in: [partido.equipoLocalId, partido.equipoVisitanteId].filter((id): id is string => Boolean(id)) } },
+      select: resultTeamSelect,
+    }) : []
   if (input.estado === 'PROGRAMADO') {
     await tx.anotacionPartido.deleteMany({ where: { partidoId } })
     await tx.participacionPartido.deleteMany({ where: { partidoId } })
   } else if (input.estado === 'FINALIZADO') {
-    const teamRows = await tx.equipo.findMany({
-      where: { id: { in: [partido.equipoLocalId, partido.equipoVisitanteId].filter((id): id is string => Boolean(id)) } },
-      select: { id: true, nombre: true },
-    })
     const teamNames = new Map(teamRows.map((team) => [team.id, team.nombre]))
     const buildUnattributedRows = (namedTotalFor: (side: 'LOCAL' | 'VISITANTE') => number) =>
       (['LOCAL', 'VISITANTE'] as const).flatMap((side) => {
@@ -458,5 +460,6 @@ export async function writeResultInTransaction(
       participaciones: { orderBy: [{ ladoMarcador: 'asc' }, { jugadorNombre: 'asc' }, { id: 'asc' }] },
     },
   })
+  if (updated) await enqueueMatchResult(tx, division.id, partido, updated, teamRows)
   return updated ? exposePartidoReadWithNotas(updated) : updated
 }

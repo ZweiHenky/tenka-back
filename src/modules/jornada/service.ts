@@ -13,18 +13,11 @@ import { logger } from '../../config/logger';
 import { acquireLeagueScheduleLock } from '../../utils/leagueScheduleLock';
 import type { JornadaGenerationHistory } from './repository.interface';
 import type { Pagination } from '../../utils/pagination';
-import { civilToInstant, dateKeyInTimeZone } from '../../utils/timeZone';
+import { addCivilDays, civilToInstant, dateKeyInTimeZone } from '../../utils/timeZone';
 import { computeMinimumHistoryMatching } from './regularMatching';
 import { signalBackgroundJob } from '../../workers/jobSignals';
 import { isTimeSlotWithinConfiguredRanges } from '../../utils/timeRanges';
  import { parseConfiguredDays, resolveDivisionSchedule, type DivisionScheduleSource } from '../../utils/divisionSchedule';
-
-function tomorrowDate(): Date {
-  const d = new Date();
-  d.setDate(d.getDate() + 1);
-  d.setHours(0, 0, 0, 0);
-  return d;
-}
 
 function addMinutes(date: Date, minutes: number): Date {
   const d = new Date(date);
@@ -486,8 +479,10 @@ export const jornadaService = {
     const existing = await jornadaRepository.findGenerationHistory(divisionId);
     // fechaInicio stores a calendar day (UTC date component), not a match instant.
     // Only the first jornada uses it; subsequent jornadas retain their existing rules.
-    const initialDate = existing.length === 0 ? division.fechaInicio?.toISOString().slice(0, 10) : undefined;
-    const minimumDate = initialDate ? civilToInstant(initialDate, '00:00', division.liga.timeZone) : tomorrowDate();
+    const today = dateKeyInTimeZone(new Date(), division.liga.timeZone);
+    const start = existing.length === 0 ? division.fechaInicio?.toISOString().slice(0, 10) : undefined;
+    const initialDate = start && start >= today ? start : undefined;
+    const minimumDate = civilToInstant(initialDate ?? addCivilDays(today, 1), '00:00', division.liga.timeZone);
     const minimumDateLabel = initialDate ? `la fecha de inicio (${initialDate})` : 'mañana';
     const preflightHistoryFingerprint = generationHistoryFingerprint(existing);
     const nextNumero = existing.length > 0 ? Math.max(...existing.map(j => j.numero)) + 1 : 1;

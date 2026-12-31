@@ -150,7 +150,7 @@ describe('jugadorController.lookupByCode', () => {
     expect(mocks.jugadorFindFirst).toHaveBeenCalledTimes(2);
   });
 
-  it('searches only by public code without phone or CURP lookup', async () => {
+  it('searches only by public code without phone lookup', async () => {
     mocks.equipoFindUnique.mockResolvedValue({ userId: owner.id });
     mocks.jugadorFindFirst.mockResolvedValue(null);
     const next = vi.fn() as NextFunction;
@@ -162,7 +162,7 @@ describe('jugadorController.lookupByCode', () => {
         codigoPublico: '0123456789ABCDEF0123456789ABCDEF',
       },
       select: {
-        id: true, nombre: true, foto: true, posicion: true,
+        id: true, nombre: true, foto: true, posicion: true, userId: true, equipoRegistroId: true,
         equipos: { where: { equipoId: 'team-1' }, select: { dorsal: true }, take: 1 },
       },
     });
@@ -344,7 +344,7 @@ describe('jugadorController division roster management', () => {
       division: { liga: { userId: leagueOwner.id } },
     });
     mocks.membershipFindUnique.mockResolvedValue({ jugadorId: 'player-1', dorsal: 10 });
-    mocks.jugadorFindUnique.mockResolvedValue({ nombre: 'Player', foto: 'photo-url', curpRegistradaEn: new Date() });
+    mocks.jugadorFindUnique.mockResolvedValue({ nombre: 'Player', foto: 'photo-url', telefono: '+525512345678' });
     mocks.divisionJugadorCreate.mockResolvedValue({
       divisionId: 'division-1', equipoId: 'team-1', jugadorId: 'player-1', dorsal: 10,
       jugador: { id: 'player-1', nombre: 'Player', showPhoneInPublicProfile: false },
@@ -431,11 +431,11 @@ describe('jugadorController division roster management', () => {
     expect(mocks.divisionJugadorCreate).not.toHaveBeenCalled();
   });
 
-  it('rejects a legacy player without CURP before creating a division registration', async () => {
-    mocks.jugadorFindUnique.mockResolvedValue({ nombre: 'Legacy player', foto: 'photo-url', curpRegistradaEn: null });
+  it('rejects a legacy player without phone number before creating a division registration', async () => {
+    mocks.jugadorFindUnique.mockResolvedValue({ nombre: 'Legacy player', foto: 'photo-url', telefono: null });
     const next = vi.fn() as NextFunction;
     await jugadorController.assignToDivision(assignRequest(leagueOwner), response(), next);
-    expect(next).toHaveBeenCalledWith(expect.objectContaining({ statusCode: 422, message: expect.stringContaining('completar CURP y foto') }));
+    expect(next).toHaveBeenCalledWith(expect.objectContaining({ statusCode: 422, message: expect.stringContaining('completar teléfono y foto') }));
     expect(mocks.divisionJugadorCreate).not.toHaveBeenCalled();
   });
 

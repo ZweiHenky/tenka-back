@@ -33,7 +33,7 @@ export const jugadorService = {
 
       const teamPlayer = await jugadorRepository.findTeamPlayer(data.equipoId, data.jugadorId, tx);
       if (!teamPlayer) throw new ValidationError('El jugador debe pertenecer al equipo');
-      const player = await tx.jugador.findUnique({ where: { id: data.jugadorId }, select: { nombre: true, foto: true, curpRegistradaEn: true } });
+      const player = await tx.jugador.findUnique({ where: { id: data.jugadorId }, select: { nombre: true, foto: true, telefono: true } });
       assertPlayerIdentity(player);
       return jugadorRepository.createDivisionRosterEntry({ ...data, dorsal: teamPlayer.dorsal }, tx);
     });

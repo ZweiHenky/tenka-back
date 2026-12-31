@@ -508,7 +508,7 @@ export const partidoService = {
 
     for (let attempt = 0; attempt < 3; attempt += 1) {
       try {
-        return await prisma.$transaction(async (tx) => {
+        const result = await prisma.$transaction(async (tx) => {
           await gateResultWriteInTransaction(tx, initial.divisionId!, actor)
           await acquireLeagueScheduleLock(tx, initial.ligaId)
           const locked = await partidoRepository.findAuthorizationContext(id, tx)
@@ -517,6 +517,8 @@ export const partidoService = {
           if (locked.ligaId !== initial.ligaId) throw new ConflictError('El partido cambió durante la actualización; vuelve a intentarlo')
           return writeResultInTransaction(tx, id, data, actor)
         }, { isolationLevel: 'ReadCommitted' })
+        signalBackgroundJob('notification-outbox')
+        return result
       } catch (error: any) {
         if (error?.code === 'P2034' && attempt < 2) continue
         if (error?.code === 'P2034') throw new ConflictError('El resultado cambió durante la actualización; vuelve a intentarlo')

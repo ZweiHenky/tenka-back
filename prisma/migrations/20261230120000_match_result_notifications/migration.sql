@@ -1,0 +1,2 @@
+ALTER TYPE "NotificationEventType" ADD VALUE 'MATCH_RESULT';
+ALTER TABLE "User" ADD COLUMN "notifyTeamResults" BOOLEAN NOT NULL DEFAULT true;

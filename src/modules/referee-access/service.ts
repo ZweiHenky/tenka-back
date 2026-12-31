@@ -8,6 +8,7 @@ import { exposeAnotacionRead, exposeParticipacionRead, partidoRepository } from 
 import type { RefereeResultInput } from './validator'
 import { acquireLeagueScheduleLock } from '../../utils/leagueScheduleLock'
 import { gateResultWriteInTransaction, getResultContext, writeResultInTransaction } from '../partido/resultWriter'
+import { signalBackgroundJob } from '../../workers/jobSignals'
 import { observeResourceAccessShadowInTransaction } from '../billing/resourceAccessShadow'
 import { findSuspensions } from '../partido/discipline'
 import { matchRegistration } from '../../utils/matchRegistration'
@@ -154,7 +155,7 @@ export const refereeAccessService = {
 
     for (let attempt = 0; attempt < 3; attempt += 1) {
       try {
-        return await prisma.$transaction(async (tx) => {
+        const result = await prisma.$transaction(async (tx) => {
           const authorizedAccess = await tx.partidoRefereeAccess.findUnique({ where: { tokenHash } })
           if (!authorizedAccess || authorizedAccess.usedAt || authorizedAccess.expiresAt < new Date()) {
             throw new ValidationError('Enlace no válido o expirado')
@@ -174,6 +175,8 @@ export const refereeAccessService = {
           await tx.partidoRefereeAccess.update({ where: { id: lockedAccess.id }, data: { usedAt: new Date() } })
           return updated
         }, { isolationLevel: 'ReadCommitted', timeout: 30_000 })
+        signalBackgroundJob('notification-outbox')
+        return result
       } catch (error: any) {
         if (error?.code === 'P2034' && attempt < 2) continue
         if (error?.code === 'P2034') throw new ConflictError('El resultado cambió durante la actualización; vuelve a intentarlo')

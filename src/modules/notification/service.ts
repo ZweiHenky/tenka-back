@@ -5,13 +5,14 @@ import { logger } from '../../config/logger';
 import { Sentry } from '../../instrument';
 import { OneSignalProviderError, sendNotification } from '../notification-subscription/onesignal-client';
 import type { BatchResult } from '../../workers/dueProcessor';
+import { scoreText } from './matchResult';
 
 interface ClaimedNotificationJob {
   id: string;
   jornadaId: string | null;
   divisionId: string;
   audience: 'REGISTERED' | 'FOLLOWERS';
-  eventType: 'JORNADA_GENERATED' | 'SCHEDULE_CHANGED';
+  eventType: 'JORNADA_GENERATED' | 'SCHEDULE_CHANGED' | 'MATCH_RESULT';
   payload: unknown;
   targetUserIds: unknown;
   providerIdempotencyKey: string;
@@ -58,7 +59,62 @@ async function complete(jobId: string, workerId: string, status: 'SENT' | 'CANCE
   });
 }
 
+async function resolveMatchResult(job: ClaimedNotificationJob) {
+  const data = job.payload as Record<string, unknown> | null;
+  if (job.audience !== 'REGISTERED' || typeof data?.partidoId !== 'string'
+    || !Array.isArray(job.targetUserIds) || !['registered', 'updated', 'removed'].includes(String(data.change))) return;
+  const division = { select: { id: true, ligaId: true, nombre: true, estadoLiga: { select: { codigo: true } } } };
+  const match = await prisma.partido.findUnique({
+    where: { id: data.partidoId },
+    select: {
+      estado: true, golesLocal: true, golesVisitante: true, penalesLocal: true, penalesVisitante: true,
+      equipoLocal: { select: { id: true, nombre: true } }, equipoVisitante: { select: { id: true, nombre: true } },
+      jornada: { select: { id: true, numero: true, division } }, rondaPlayoff: { select: { division } },
+    },
+  });
+  const current = match?.jornada?.division ?? match?.rondaPlayoff?.division;
+  // A queued retry must not send an obsolete score or disclose a private division.
+  if (!match?.equipoLocal || !match.equipoVisitante || !current || current.id !== job.divisionId
+    || current.estadoLiga?.codigo === 'BORRADOR' || match.estado !== data.estado || scoreText(match) !== data.score
+    || match.equipoLocal.id !== data.localId || match.equipoVisitante.id !== data.visitorId) return;
+  const ids = [match.equipoLocal.id, match.equipoVisitante.id];
+  const users = await prisma.user.findMany({
+    where: {
+      id: { in: job.targetUserIds.filter((id): id is string => typeof id === 'string') },
+      notifyTeamResults: true,
+      OR: [
+        { equipos: { some: { id: { in: ids } } } },
+        { jugador: { equipos: { some: { equipoId: { in: ids } } } } },
+      ],
+    },
+    select: { id: true },
+  });
+  if (!users.length) return null;
+  const removed = data.change === 'removed';
+  const edited = data.change === 'updated';
+  const title = removed ? 'Resultado retirado' : edited ? 'Resultado actualizado' : 'Resultado final';
+  const label = match.rondaPlayoff ? 'Eliminatoria' : `Jornada ${match.jornada?.numero}`;
+  const score = removed ? 'vs.' : `${match.golesLocal}-${match.golesVisitante}`;
+  const penalties = !removed && match.penalesLocal != null && match.penalesVisitante != null
+    ? ` (penales ${match.penalesLocal}-${match.penalesVisitante})` : '';
+  const detail = removed ? (match.estado === 'SUSPENDIDO' ? 'Partido suspendido' : 'Partido pendiente')
+    : edited ? `Anterior: ${data.previous}` : label;
+  const body = `${match.equipoLocal.nombre} ${score} ${match.equipoVisitante.nombre}${penalties}\n${detail} · ${current.nombre}`;
+  const tab = match.rondaPlayoff ? 'eliminatoria' : 'horario';
+  return {
+    app_id: env.ONESIGNAL_APP_ID, target_channel: 'push',
+    headings: { en: title, es: title }, contents: { en: body, es: body },
+    data: {
+      type: 'match_result', change: data.change, partidoId: data.partidoId, jornadaId: match.jornada?.id,
+      divisionId: current.id, ligaId: current.ligaId,
+      url: `/(drawer)/(public)/liga/${current.ligaId}?divisionId=${current.id}&tab=${tab}`,
+    },
+    include_aliases: { external_id: users.map(({ id }) => id) },
+  };
+}
+
 async function resolveNotification(job: ClaimedNotificationJob): Promise<Record<string, unknown> | null | undefined> {
+  if (job.eventType === 'MATCH_RESULT') return resolveMatchResult(job);
   if (job.eventType === 'SCHEDULE_CHANGED') {
     const division = await prisma.division.findUnique({
       where: { id: job.divisionId },

@@ -13,6 +13,15 @@ type SyncInput = Omit<SubscriptionInput, 'divisionId'> & {
 };
 
 export const notificationSubscriptionService = {
+  async teamResults(userId: string, enabled?: boolean) {
+    const where = { id: userId };
+    const select = { notifyTeamResults: true };
+    const account = enabled === undefined
+      ? await prisma.user.findUniqueOrThrow({ where, select })
+      : await prisma.user.update({ where, select, data: { notifyTeamResults: enabled } });
+    return { enabled: account.notifyTeamResults };
+  },
+
   async sync(data: SyncInput) {
     const divisionIds = [...new Set(data.divisionIds)].sort();
 

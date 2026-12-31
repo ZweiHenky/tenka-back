@@ -2,6 +2,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   queryRaw: vi.fn(),
+  match: vi.fn(),
+  recipients: vi.fn(),
   outboxUpdateMany: vi.fn(),
   jornadaFindUnique: vi.fn(),
   divisionFindUnique: vi.fn(),
@@ -14,6 +16,8 @@ const mocks = vi.hoisted(() => ({
 vi.mock('../../config/database', () => ({
   prisma: {
     $queryRaw: mocks.queryRaw,
+    partido: { findUnique: mocks.match },
+    user: { findMany: mocks.recipients },
     notificationOutbox: { updateMany: mocks.outboxUpdateMany },
     jornada: { findUnique: mocks.jornadaFindUnique },
     division: { findUnique: mocks.divisionFindUnique },
@@ -30,6 +34,7 @@ vi.mock('../../config/logger', () => ({ logger: { info: vi.fn(), warn: vi.fn() }
 
 import { OneSignalProviderError } from '../notification-subscription/onesignal-client';
 import { notificationService } from './service';
+import { resultChange } from './matchResult';
 
 const job = {
   id: 'job-1', jornadaId: 'jornada-1', divisionId: 'division-1', audience: 'REGISTERED' as const,
@@ -49,6 +54,54 @@ beforeEach(() => {
   mocks.followerFindMany.mockResolvedValue([]);
   mocks.outboxUpdateMany.mockResolvedValue({ count: 1 });
   mocks.send.mockResolvedValue(undefined);
+});
+
+describe('avisos de resultados', () => {
+  const final = { estado: 'FINALIZADO' as const, golesLocal: 1, golesVisitante: 1, penalesLocal: 4, penalesVisitante: 3 };
+  const division = { id: job.divisionId, ligaId: 'liga', nombre: 'Primera', estadoLiga: { codigo: 'ACTIVA' } };
+  const match = {
+    ...final, equipoLocal: { id: 'a', nombre: 'Local' }, equipoVisitante: { id: 'b', nombre: 'Visita' },
+    rondaPlayoff: { division },
+  };
+  beforeEach(() => {
+    mocks.queryRaw.mockResolvedValue([{ ...job, jornadaId: null, eventType: 'MATCH_RESULT', targetUserIds: ['uno', 'dos'],
+      payload: { partidoId: 'p', change: 'updated', estado: final.estado, score: '1-1 (penales 4-3)',
+        previous: '1-1 (penales 3-4)', localId: 'a', visitorId: 'b' },
+    }]);
+    mocks.match.mockResolvedValue(match);
+    mocks.recipients.mockResolvedValue([{ id: 'uno' }]);
+  });
+
+  it('distingue correcciones, retiros y guardados sin cambios', () => {
+    expect(resultChange(final, { ...final })).toBeNull();
+    expect(resultChange(final, { ...final, penalesVisitante: 2 })).toBe('updated');
+    expect(resultChange(final, { ...final, golesLocal: 2 })).toBe('updated');
+    expect(resultChange(final, { ...final, estado: 'PROGRAMADO' })).toBe('removed');
+    expect(resultChange(final, { ...final, estado: 'SUSPENDIDO' })).toBe('removed');
+  });
+
+  it('revalida pertenencia y preferencias antes de enviar la corrección', async () => {
+    await notificationService.processOutboxJobs();
+    expect(mocks.recipients).toHaveBeenCalledWith(expect.objectContaining({ where: {
+      id: { in: ['uno', 'dos'] }, notifyTeamResults: true,
+      OR: [{ equipos: { some: { id: { in: ['a', 'b'] } } } },
+        { jugador: { equipos: { some: { equipoId: { in: ['a', 'b'] } } } } }],
+    } }));
+    expect(mocks.send).toHaveBeenCalledWith(expect.objectContaining({
+      contents: expect.objectContaining({ es: 'Local 1-1 Visita (penales 4-3)\nAnterior: 1-1 (penales 3-4) · Primera' }),
+      data: expect.objectContaining({ url: '/(drawer)/(public)/liga/liga?divisionId=division-1&tab=eliminatoria' }),
+      include_aliases: { external_id: ['uno'] },
+    }), job.providerIdempotencyKey);
+  });
+
+  it.each([null, { ...match, golesLocal: 2 }, { ...match, rondaPlayoff: {
+    division: { ...division, estadoLiga: { codigo: 'BORRADOR' } },
+  } }])('descarta partidos eliminados, obsoletos o privados %#', async (value) => {
+    mocks.match.mockResolvedValue(value);
+    await notificationService.processOutboxJobs();
+    expect(mocks.send).not.toHaveBeenCalled();
+    expect(mocks.outboxUpdateMany).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ status: 'CANCELLED' }) }));
+  });
 });
 
 describe('notification outbox worker', () => {

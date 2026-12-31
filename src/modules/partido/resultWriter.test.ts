@@ -38,7 +38,7 @@ function createTx() {
         jugadorId: 'player-1',
         equipoId: 'team-local',
         dorsal: 9,
-        jugador: { nombre: 'Ana', foto: 'photo-url', curpRegistradaEn: new Date() },
+        jugador: { nombre: 'Ana', foto: 'photo-url', telefono: '+525512345678' },
         equipo: { nombre: 'Locales' },
       }]),
     },
@@ -86,15 +86,15 @@ function withPenaltiesEnabled(tx: any) {
 
 describe('writeResultInTransaction', () => {
   it.each([
-    { nombre: 'Ana', foto: 'photo-url', curpRegistradaEn: null },
-    { nombre: 'Ana', foto: null, curpRegistradaEn: new Date() },
+    { nombre: 'Ana', foto: 'photo-url', telefono: null },
+    { nombre: 'Ana', foto: null, telefono: '+525512345678' },
   ])('rejects new attendance without complete identity %#', async (player) => {
     const tx = withParticipationEnabled(createTx())
     tx.divisionJugador.findMany.mockResolvedValue([{ jugadorId: 'player-1', equipoId: 'team-local', dorsal: 9, jugador: player, equipo: { nombre: 'Locales' } }] as never)
     await expect(writeResultInTransaction(tx as never, 'match-1', {
       expectedVersion: 3, estado: 'FINALIZADO', golesLocal: 0, golesVisitante: 0, allocations: [],
       participaciones: [{ ladoMarcador: 'LOCAL', jugadorId: 'player-1' }],
-    })).rejects.toThrow('debe completar CURP y foto')
+    })).rejects.toThrow('debe completar teléfono y foto')
     expect(tx.partido.updateMany).not.toHaveBeenCalled()
     expect(tx.participacionPartido.createMany).not.toHaveBeenCalled()
   })
@@ -183,6 +183,23 @@ describe('writeResultInTransaction', () => {
       await expect(operation).rejects.toThrow('Jugador suspendido: Ana')
       expect(tx.partido.updateMany).not.toHaveBeenCalled()
     }
+  })
+
+  it('encola una vez para ambos planteles, incluso sin asistencia y con roles repetidos', async () => {
+    const create = vi.fn()
+    const tx = { ...createTx(), notificationOutbox: { create } }
+    tx.equipo.findMany.mockResolvedValue([
+      { id: 'team-local', userId: 'a', jugadores: [{ jugador: { userId: 'a' } }, { jugador: { userId: 'b' } }] },
+      { id: 'team-away', userId: 'c', jugadores: [{ jugador: { userId: null } }, { jugador: { userId: 'd' } }] },
+    ])
+    await writeResultInTransaction(tx as never, 'match-1', {
+      expectedVersion: 3, estado: 'FINALIZADO', golesLocal: 2, golesVisitante: 1, allocations: [],
+    })
+    expect(create).toHaveBeenCalledOnce()
+    expect(create).toHaveBeenCalledWith({ data: expect.objectContaining({
+      eventType: 'MATCH_RESULT', eventKey: 'match-result:match-1:4', targetUserIds: ['a', 'b', 'c', 'd'],
+      payload: expect.objectContaining({ change: 'registered', score: '2-1' }),
+    }) })
   })
 
   it('keeps the resource gate inside the result writer', async () => {
@@ -336,8 +353,8 @@ describe('writeResultInTransaction', () => {
   it('rejects a player participating for both teams of the same match', async () => {
     const tx = withParticipationEnabled(createTx())
     tx.divisionJugador.findMany.mockResolvedValue([
-      { jugadorId: 'player-1', equipoId: 'team-local', dorsal: 9, jugador: { nombre: 'Ana', foto: 'photo-url', curpRegistradaEn: new Date() }, equipo: { nombre: 'Locales' } },
-      { jugadorId: 'player-1', equipoId: 'team-away', dorsal: 10, jugador: { nombre: 'Ana', foto: 'photo-url', curpRegistradaEn: new Date() }, equipo: { nombre: 'Visita' } },
+      { jugadorId: 'player-1', equipoId: 'team-local', dorsal: 9, jugador: { nombre: 'Ana', foto: 'photo-url', telefono: '+525512345678' }, equipo: { nombre: 'Locales' } },
+      { jugadorId: 'player-1', equipoId: 'team-away', dorsal: 10, jugador: { nombre: 'Ana', foto: 'photo-url', telefono: '+525512345678' }, equipo: { nombre: 'Visita' } },
     ])
     await expect(writeResultInTransaction(tx as any, 'match-1', {
       expectedVersion: 3, estado: 'FINALIZADO', golesLocal: 0, golesVisitante: 0, allocations: [],

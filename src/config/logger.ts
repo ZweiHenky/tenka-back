@@ -24,7 +24,7 @@ export const loggerOptions = {
       '*.otp',
       '*.email',
       '*.phoneNumber',
-      '*.telefono',
+      'telefono', '*.telefono', 'req.body.telefono',
       '*.DATABASE_URL',
       'REVENUECAT_V2_SECRET_API_KEY',
       'REVENUECAT_WEBHOOK_SECRET',

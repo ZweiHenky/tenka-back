@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { curpSchema } from './identity';
+import { phoneSchema } from './identity';
 
 export const posicionJugadorSchema = z.enum(['PORTERO', 'DEFENSA', 'LATERAL', 'CONTENCION', 'MEDIO', 'EXTREMO', 'DELANTERO']);
 
@@ -8,13 +8,14 @@ export const createJugadorSchema = z.object({
   posicion: posicionJugadorSchema,
   photoAssetId: z.string().min(1).nullable().optional(),
   edad: z.number().int().min(0).max(120).optional(),
-  curp: curpSchema,
+  telefono: phoneSchema,
   equipoId: z.string().min(1),
   dorsal: z.number().int().min(0).max(999),
 });
 
 export const updateJugadorSchema = z.object({
-  nombre: z.string().min(1).optional(),
+  telefono: phoneSchema.optional(),
+  nombre: z.string().trim().min(3).max(150).optional(),
   posicion: posicionJugadorSchema.optional(),
   photoAssetId: z.string().min(1).nullable().optional(),
   edad: z.number().int().min(0).max(120).nullable().optional(),
@@ -34,7 +35,7 @@ export const lookupJugadorByCodeSchema = z.object({
 
 export const createMeSchema = z.object({
   nombre: z.string().trim().min(3).max(150),
-  curp: curpSchema,
+  telefono: phoneSchema,
   posicion: posicionJugadorSchema,
   photoAssetId: z.string().min(1).nullable().optional(),
   edad: z.number().int().min(0).max(120).optional(),
@@ -42,7 +43,7 @@ export const createMeSchema = z.object({
 
 export const updateMeSchema = z.object({
   nombre: z.string().trim().min(3).max(150).optional(),
-  curp: curpSchema.optional(),
+  telefono: phoneSchema.optional(),
   posicion: posicionJugadorSchema.optional(),
   photoAssetId: z.string().min(1).nullable().optional(),
   edad: z.number().int().min(0).max(120).nullable().optional(),
@@ -55,7 +56,7 @@ export const divisionJugadorSchema = z.object({
 });
 
 export const resolveIdentitySchema = z.object({
-  curp: curpSchema,
+  telefono: phoneSchema,
   userId: z.string().min(1).optional(),
   action: z.enum(['CORRECTION', 'LEGACY_LINK', 'ACCOUNT_RECOVERY']),
 }).strict();

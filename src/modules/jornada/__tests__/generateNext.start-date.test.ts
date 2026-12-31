@@ -15,6 +15,20 @@ const slot = { fecha: '2026-12-06', horaInicio: '12:00', horaFin: '13:00', tipo:
 const configure = (fechaInicio: Date | null) => mockDivision({ fechaInicio, diasPartido: 'D', horarioPartido: '12:00 - 14:00', duracionPartido: 60, timeZone: 'America/Mexico_City' });
 
 describe('primera jornada con fecha elegida', () => {
+  it('un inicio vencido ya no permite generar partidos en el pasado', async () => {
+    configure(new Date('2026-11-01T00:00:00Z'));
+    await expect(jornadaService.generateNext(divisionId, [{ ...slot, fecha: '2026-11-29' }])).rejects.toThrow('antes de mañana');
+    expect(partidoRepository.create).not.toHaveBeenCalled();
+  });
+
+  it('después de una pausa conserva la numeración al saltar semanas', async () => {
+    configure(null);
+    vi.mocked(jornadaRepository.findByDivision).mockResolvedValue({ rows: [{ numero: 1, fechaInicio: new Date('2026-11-01T06:01:00Z'), partidos: [] }] } as any);
+    await jornadaService.generateNext(divisionId, [{ ...slot, fecha: '2026-12-20' }]);
+    expect((jornadaRepository as any).create).toHaveBeenCalledTimes(1);
+    expect((jornadaRepository as any).create).toHaveBeenCalledWith(expect.objectContaining({ numero: 2 }));
+    expect(partidoRepository.create).toHaveBeenCalledWith(expect.objectContaining({ fecha: new Date('2026-12-20T18:00:00Z') }));
+  });
   it('permite comenzar hoy y guarda el instante en la zona horaria de la liga', async () => {
     configure(new Date('2026-12-06T00:00:00Z'));
     await jornadaService.generateNext(divisionId, [slot]);

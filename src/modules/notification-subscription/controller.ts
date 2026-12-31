@@ -30,6 +30,21 @@ const syncSchema = z.object({
 export const notificationSubscriptionSchemas = { subscribeSchema, unsubscribeSchema, syncSchema };
 
 export const notificationSubscriptionController = {
+  async getTeamResults(req: Request, res: Response, next: NextFunction) {
+    try {
+      res.set('Cache-Control', 'private, no-store');
+      ok(res, await notificationSubscriptionService.teamResults(req.user!.id));
+    } catch (err) { next(err); }
+  },
+
+  async setTeamResults(req: Request, res: Response, next: NextFunction) {
+    try {
+      const input = z.object({ enabled: z.boolean() }).strict().safeParse(req.body);
+      if (!input.success) throw new ValidationError('Indica si quieres recibir resultados de tus equipos');
+      ok(res, await notificationSubscriptionService.teamResults(req.user!.id, input.data.enabled));
+    } catch (err) { next(err); }
+  },
+
   async sync(req: Request, res: Response, next: NextFunction) {
     try {
       const parsed = syncSchema.safeParse(req.body);
