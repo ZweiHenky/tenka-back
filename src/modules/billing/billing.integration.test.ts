@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from 'vitest';
 import { prisma } from '../../config/database';
+import { env } from '../../config/env';
 import { bootstrapBillingAccount, detachBillingAccount, ensureBillingAccount, getBillingState } from './service';
 import { activateCatalogRelease, getActiveBillingCatalog } from './catalog';
 import { MX_2026_09_V1_CATALOG_MANIFEST } from './manifests/mx-2026-09-v1';
@@ -180,7 +181,8 @@ describe('billing database invariants', () => {
     expect(first).toMatchObject({
       role: 'LIGA',
       revenueCatAppUserId: first.billingAccountId,
-      effectiveCapacity: 5,
+      effectiveCapacity: 3,
+      limits: { leagues: 1, divisions: 3 },
       purchasesEnabled: false,
     });
     await expect(prisma.billingAccount.count({ where: { userId } })).resolves.toBe(1);
@@ -378,7 +380,14 @@ describe('billing database invariants', () => {
     });
   }, 20_000);
 
-  test('internal reconciliation persists canonical evidence idempotently for a detached account', async () => {
+  function useHistoricalLedger(onTestFinished: (cleanup: () => void) => void) {
+    const previous = env.BILLING_AD_FREE_ENABLED;
+    onTestFinished(() => { env.BILLING_AD_FREE_ENABLED = previous; });
+    env.BILLING_AD_FREE_ENABLED = false;
+  }
+
+  test('internal reconciliation persists canonical evidence idempotently for a detached account', async ({ onTestFinished }) => {
+    useHistoricalLedger(onTestFinished);
     const userId = userIds[4];
     await prisma.user.create({ data: { id: userId, email: `${userId}@example.test`, rol: 'LIGA' } });
     const account = await prisma.$transaction((tx) => ensureBillingAccount(tx, userId));
@@ -418,7 +427,8 @@ describe('billing database invariants', () => {
     })).resolves.toBe(1);
   }, 30_000);
 
-  test('protected sandbox reconciliation leaves effective access and purchases disabled', async () => {
+  test('protected sandbox reconciliation leaves effective access and purchases disabled', async ({ onTestFinished }) => {
+    useHistoricalLedger(onTestFinished);
     const userId = userIds[5];
     await prisma.user.create({ data: { id: userId, email: `${userId}@example.test`, rol: 'LIGA' } });
     const account = await prisma.$transaction((tx) => ensureBillingAccount(tx, userId));
@@ -446,7 +456,7 @@ describe('billing database invariants', () => {
     await expect(getBillingState(userId)).resolves.toMatchObject({
       billingAccountId: account.id,
       effectiveAccess: 'FREE',
-      effectiveCapacity: 5,
+      effectiveCapacity: 3,
       purchasesEnabled: false,
     });
     await expect(getActiveBillingCatalog('PREVIEW')).resolves.toMatchObject({

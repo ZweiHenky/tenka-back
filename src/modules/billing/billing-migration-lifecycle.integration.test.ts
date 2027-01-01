@@ -218,7 +218,7 @@ describe('billing migration lifecycle', () => {
         userId: USER_ID, divisionIdSnapshot: DIVISION_IDS[1], requestId: `${PREFIX}-fallback-change-choice`,
       });
       const state = await getBillingState(USER_ID, prisma);
-      expect(state).toMatchObject({ effectiveAccess: 'MIGRATION', effectiveCapacity: 5,
+      expect(state).toMatchObject({ effectiveAccess: 'MIGRATION', effectiveCapacity: 3,
         migrationOverlayActive: true, migrationDeadline: migration.deadline,
         freeManagementGrant: { divisionId: DIVISION_IDS[0] },
       });
@@ -228,7 +228,7 @@ describe('billing migration lifecycle', () => {
 
       const expiryTime = new Date(migration.deadline!.getTime() + 1);
       await prisma.$transaction((tx) => applyExpiredBillingMigrationInTransaction(tx, { migrationId: migration.id, now: expiryTime }));
-      await expect(getBillingState(USER_ID, prisma)).resolves.toMatchObject({ effectiveAccess: 'FREE', effectiveCapacity: 5 });
+      await expect(getBillingState(USER_ID, prisma)).resolves.toMatchObject({ effectiveAccess: 'FREE', effectiveCapacity: 3 });
       expect(await prisma.freeManagementGrant.count({ where: { billingAccountId: account.id, endedAt: null } })).toBe(1);
       expect(await prisma.freeManagementGrant.findFirst({ where: { billingAccountId: account.id, endedAt: null } }))
         .toMatchObject({ divisionIdSnapshot: DIVISION_IDS[1], source: 'MIGRATION_SELECTION' });
@@ -406,7 +406,7 @@ describe('billing migration lifecycle', () => {
       .resolves.toMatchObject({ deadline: new Date(now.getTime() - 60_000) });
   }, 30_000);
 
-  test('allows league and division creation for historical migration states within the general maximum', async () => {
+  test('enforces one league and three free divisions throughout historical migration states', async () => {
     const { account, migration } = await setupPreparedMigration();
     await activateMigrationFixture({
       billingAccountId: account.id, reason: 'Approve creation blocking integration migration',
@@ -423,15 +423,20 @@ describe('billing migration lifecycle', () => {
         await prisma.billingMigrationAccess.update({ where: { id: migration.id }, data: { status } });
       }
       await expect(ligaService.create({
-        nombre: `Allowed ${status}`, descripcion: 'General access', ubicacionId: `${PREFIX}-location`,
-      }, actor)).resolves.toMatchObject({ nombre: `Allowed ${status}` });
-      await expect(divisionService.create({
+        nombre: `Extra ${status}`, descripcion: 'General access', ubicacionId: `${PREFIX}-location`,
+      }, actor)).rejects.toMatchObject({ code: 'QUOTA_LEAGUES_EXCEEDED' });
+      const creation = divisionService.create({
         nombre: `Allowed ${status}`, maxEquipos: 8, ligaId: `${PREFIX}-league`, estadoLigaId: `${PREFIX}-status`,
         categoriaId: `${PREFIX}-category`, tipoId: `${PREFIX}-type`, tipoCompetenciaId: `${PREFIX}-competition`,
-      }, actor)).resolves.toMatchObject({ nombre: `Allowed ${status}` });
+      }, actor);
+      if (status === 'SELECTION_REQUIRED') {
+        await expect(creation).resolves.toMatchObject({ nombre: `Allowed ${status}` });
+      } else {
+        await expect(creation).rejects.toMatchObject({ code: 'QUOTA_DIVISIONS_EXCEEDED' });
+      }
     }
-    await expect(prisma.liga.count({ where: { userId: USER_ID } })).resolves.toBe(4);
-    await expect(prisma.division.count({ where: { liga: { userId: USER_ID } } })).resolves.toBe(5);
+    await expect(prisma.liga.count({ where: { userId: USER_ID } })).resolves.toBe(1);
+    await expect(prisma.division.count({ where: { liga: { userId: USER_ID } } })).resolves.toBe(3);
   }, 30_000);
 
   test('marks a migration purchased, preserves PAID precedence and expires without a free grant', async () => {

@@ -526,8 +526,8 @@ describe('effective billing access foundation', () => {
       state: 'PAID', capacity: 2, assignments: [],
     });
     expect(await getBillingState(USER_ID)).toMatchObject({
-      effectiveCapacity: 5, purchasesEnabled: false,
-      limits: { teams: null, leagues: null, divisions: 5 },
+      effectiveCapacity: 3, purchasesEnabled: false,
+      limits: { teams: null, leagues: 1, divisions: 3 },
     });
   }, 30_000);
 
@@ -576,8 +576,8 @@ describe('effective billing access foundation', () => {
       where: { action: 'BILLING_DIVISION_ASSIGNED', targetId: freeAssignment.id },
     })).toBe(1);
     await expect(getBillingState(USER_ID)).resolves.toMatchObject({
-      effectiveCapacity: 5, freeManagementGrant: null, purchasesEnabled: false,
-      limits: { teams: null, leagues: null, divisions: 5 },
+      effectiveCapacity: 3, freeManagementGrant: null, purchasesEnabled: false,
+      limits: { teams: null, leagues: 1, divisions: 3 },
     });
     await expect(resolvePaidAccessShadow(account.id)).resolves.toMatchObject({
       state: 'PAID', capacity: 2,
@@ -867,7 +867,7 @@ describe('effective billing access foundation', () => {
     })).toBe(1);
     await expect(resolvePaidAccessShadow(account.id)).resolves.toMatchObject({ state: 'NONE' });
     await expect(getBillingState(USER_ID)).resolves.toMatchObject({
-      effectiveAccess: 'FREE', effectiveCapacity: 5, purchasesEnabled: false,
+      effectiveAccess: 'FREE', effectiveCapacity: 3, purchasesEnabled: false,
     });
   }, 30_000);
 
@@ -1221,32 +1221,30 @@ describe('effective billing access foundation', () => {
     })).resolves.toEqual({ divisionId: null, divisionNameSnapshot: 'Division a', slotNumber: 1 });
   }, 30_000);
 
-  test('allows the fifth division across leagues, rejects the sixth and permits unpaid editing', async () => {
+  test('rejects a second league and fourth free division while keeping existing divisions editable', async () => {
     await setup();
     await createDivisions();
     const actor = { id: USER_ID, email: `${USER_ID}@example.test`, rol: 'LIGA' as const };
-    const secondLeague = await ligaService.create({
+    await expect(ligaService.create({
       nombre: `${DOMAIN_PREFIX} segunda liga`, descripcion: 'Sin suscripción',
       ubicacionId: `${DOMAIN_PREFIX}-location`,
-    }, actor);
+    }, actor)).rejects.toMatchObject({ code: 'QUOTA_LEAGUES_EXCEEDED' });
     const base = {
-      maxEquipos: 8, ligaId: secondLeague.id,
+      maxEquipos: 8, ligaId: `${DOMAIN_PREFIX}-league`,
       categoriaId: `${DOMAIN_PREFIX}-category`, tipoId: `${DOMAIN_PREFIX}-type`,
       estadoLigaId: `${DOMAIN_PREFIX}-status`, tipoCompetenciaId: `${DOMAIN_PREFIX}-competition`,
     };
     const previousEnforcement = env.BILLING_RESOURCE_ACCESS_ENFORCEMENT_ENABLED;
     env.BILLING_RESOURCE_ACCESS_ENFORCEMENT_ENABLED = true;
     try {
-      await divisionService.create({ ...base, nombre: 'Cuarta gratuita' }, actor);
-      const fifth = await divisionService.create({ ...base, nombre: 'Quinta gratuita' }, actor);
-      await expect(divisionService.create({ ...base, nombre: 'Sexta rechazada' }, actor))
+      await expect(divisionService.create({ ...base, nombre: 'Cuarta rechazada' }, actor))
         .rejects.toMatchObject({
           statusCode: 422, code: 'QUOTA_DIVISIONS_EXCEEDED',
-          details: { resource: 'divisions', limit: 5, usage: 5, delta: 1 },
+          details: { resource: 'divisions', limit: 3, usage: 3, delta: 1 },
         });
-      await expect(divisionService.update(fifth.id, { nombre: 'Quinta editable sin pago' }, actor))
-        .resolves.toMatchObject({ nombre: 'Quinta editable sin pago' });
-      expect(await prisma.division.count({ where: { liga: { userId: USER_ID } } })).toBe(5);
+      await expect(divisionService.update(`${DOMAIN_PREFIX}-division-c`, { nombre: 'Tercera editable sin pago' }, actor))
+        .resolves.toMatchObject({ nombre: 'Tercera editable sin pago' });
+      expect(await prisma.division.count({ where: { liga: { userId: USER_ID } } })).toBe(3);
       expect(await prisma.billingPeriod.count({ where: { billingAccount: { userId: USER_ID } } })).toBe(0);
       expect(await prisma.freeManagementGrant.count({ where: { userId: USER_ID } })).toBe(0);
     } finally {
@@ -1254,7 +1252,7 @@ describe('effective billing access foundation', () => {
     }
   }, 45_000);
 
-  test('serializes the fifth division independently of paid slots', async () => {
+  test('serializes the third free division independently of historical paid slots', async () => {
     const { account, normalized } = await setup();
     await persistLedgerAndMaterializeStoreAccess(account.id, normalized);
     await createDivisions();
@@ -1278,7 +1276,7 @@ describe('effective billing access foundation', () => {
         tipoCompetenciaId: `${DOMAIN_PREFIX}-competition`,
       };
       const actor = { id: USER_ID, email: `${USER_ID}@example.test`, rol: 'LIGA' as const };
-      await divisionService.create({ ...base, nombre: 'Cuarta división' }, actor);
+      await prisma.division.delete({ where: { id: `${DOMAIN_PREFIX}-division-c` } });
       const contenders = await Promise.allSettled([
         divisionService.create({ ...base, nombre: 'Contendiente uno' }, actor),
         divisionService.create({ ...base, nombre: 'Contendiente dos' }, actor),
@@ -1286,7 +1284,7 @@ describe('effective billing access foundation', () => {
 
       expect(contenders.filter(({ status }) => status === 'fulfilled')).toHaveLength(1);
       expect(contenders.filter(({ status }) => status === 'rejected')).toHaveLength(1);
-      expect(await prisma.division.count({ where: { ligaId: `${DOMAIN_PREFIX}-league` } })).toBe(5);
+      expect(await prisma.division.count({ where: { ligaId: `${DOMAIN_PREFIX}-league` } })).toBe(3);
       expect(await prisma.divisionCapacityAssignment.count({ where: { billingPeriodId: period.id } })).toBe(1);
     } finally {
       env.BILLING_RESOURCE_ACCESS_ENFORCEMENT_ENABLED = previousEnforcement;
@@ -1357,7 +1355,7 @@ describe('effective billing access foundation', () => {
     }
   }, 45_000);
 
-  test('omits retired management gates for owners and foreign readers', async () => {
+  test('exposes free plan management only to owners regardless of historical assignments', async () => {
     const { account, normalized } = await setup();
     await createDivisions();
     await persistLedgerAndMaterializeStoreAccess(account.id, normalized);
@@ -1379,8 +1377,8 @@ describe('effective billing access foundation', () => {
         ...listed,
         await ligaService.getById(`${DOMAIN_PREFIX}-league`, owner),
       ]) {
-        expect(value).not.toHaveProperty('managementAccess');
-        expect(value).not.toHaveProperty('managementReason');
+        expect(value).toMatchObject({ managementAccess: 'FULL', managementReason: 'FREE' });
+        expect(value).not.toHaveProperty('migrationOverlayActive');
       }
 
       const foreignDivision = await divisionService.getById(assignedId, foreign);
