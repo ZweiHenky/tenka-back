@@ -31,7 +31,7 @@ describe('player identity PostgreSQL constraints', () => {
     expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
     const rejected = results.find((result) => result.status === 'rejected') as PromiseRejectedResult;
     expect(rejected.reason).toMatchObject({ code: 'P2002' });
-    const players = await prisma.jugador.findMany({ where: { id: { startsWith: prefix } } });
+    const players = await prisma.jugador.findMany({ where: { id: { in: [`${prefix}-1`, `${prefix}-2`] } } });
     expect(players).toHaveLength(1);
     expect(players[0].telefono).toBe('+525512345678');
     expect(players[0].codigoPublico).toMatch(/^[A-F0-9]{32}$/);
