@@ -12,7 +12,6 @@ import {
   resolveDevelopmentScriptDatabase,
   resolvePreviewFreeGrantRepair,
   resolvePrismaCommand,
-  resolveProductionBillingMigrationPreparation,
 } from './db-safety.mjs'
 import { resolveDevelopmentScriptOptions } from './development-script-policy.mjs'
 
@@ -255,74 +254,6 @@ test('production dry-run validates without loading or executing Prisma', () => {
   assert.doesNotMatch(result.stdout, /Loaded Prisma config/)
 })
 
-test('production billing preparation accepts explicit cohorts of 1 to 10 accounts', () => {
-  const confirmations = [
-    '--confirm=billing-migration-preparation', '--confirm=production', '--confirm-snapshot',
-  ]
-  const one = resolveProductionBillingMigrationPreparation([
-    '--billing-account-id=billing_account01', ...confirmations,
-  ], productionEnv)
-  assert.deepEqual(one.billingAccountIds, ['billing_account01'])
-  assert.equal(one.databaseUrl, productionEnv.DATABASE_URL)
-  const tenAccounts = Array.from({ length: 10 }, (_, index) => `--billing-account-id=billing_account${index}`)
-  assert.equal(resolveProductionBillingMigrationPreparation([
-    ...tenAccounts, ...confirmations,
-  ], productionEnv).billingAccountIds.length, 10)
-})
-
-test('production billing preparation rejects unsafe cohorts and contexts without exposing IDs', () => {
-  const confirmations = [
-    '--confirm=billing-migration-preparation', '--confirm=production', '--confirm-snapshot',
-  ]
-  assert.throws(
-    () => resolveProductionBillingMigrationPreparation(confirmations, productionEnv),
-    /between 1 and 10/,
-  )
-  assert.throws(
-    () => resolveProductionBillingMigrationPreparation([
-      ...Array.from({ length: 11 }, (_, index) => `--billing-account-id=billing_account${index}`),
-      ...confirmations,
-    ], productionEnv),
-    /between 1 and 10/,
-  )
-  assert.throws(
-    () => resolveProductionBillingMigrationPreparation([
-      '--billing-account-id=billing_account01', '--billing-account-id=billing_account01', ...confirmations,
-    ], productionEnv),
-    /unique billing accounts/,
-  )
-  const rejected = 'private/customer@example.com'
-  try {
-    resolveProductionBillingMigrationPreparation([
-      `--billing-account-id=${rejected}`, ...confirmations,
-    ], productionEnv)
-    assert.fail('expected invalid account ID to be blocked')
-  } catch (error) {
-    assert.doesNotMatch(error.message, new RegExp(rejected.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
-  }
-  assert.throws(
-    () => resolveProductionBillingMigrationPreparation([
-      '--billing-account-id=billing_account01', ...confirmations,
-    ], { ...productionEnv, RAILWAY_ENVIRONMENT_NAME: 'preview' }),
-    /Railway production environment/,
-  )
-})
-
-test('production billing preparation dry-run opens no database connection', () => {
-  const result = spawnSync(
-    process.execPath,
-    [
-      fileURLToPath(new URL('./production-billing-script.mjs', import.meta.url)),
-      '--billing-account-id=billing_account01',
-      '--confirm=billing-migration-preparation', '--confirm=production', '--confirm-snapshot', '--dry-run',
-    ],
-    { cwd: process.cwd(), env: { ...process.env, ...productionEnv }, encoding: 'utf8' },
-  )
-  assert.equal(result.status, 0, result.stderr)
-  assert.match(result.stdout, /No database connection was opened/)
-  assert.doesNotMatch(result.stdout, /Loaded Prisma config/)
-})
-
 test('billing catalog promotion accepts only the approved manifest in its exact target', () => {
   const preview = resolveBillingCatalogPromotion('load', 'preview', catalogOptions('load', 'preview'), previewEnv)
   assert.equal(preview.databaseUrl, previewEnv.DATABASE_URL)
@@ -547,6 +478,16 @@ test('RevenueCat sandbox reconciliation validation never echoes a rejected accou
   }
 })
 
+test('retired capacity cohort commands cannot reach the database', () => {
+  for (const name of ['prepare-billing-migration', 'create-legacy-billing-migration-candidate']) {
+    const result = spawnSync(process.execPath, [
+      fileURLToPath(new URL('./development-script.mjs', import.meta.url)), name, '--dry-run',
+    ], { encoding: 'utf8', env: developmentEnv })
+    assert.equal(result.status, 1)
+    assert.match(result.stderr, /Unsupported development script/)
+  }
+})
+
 test('billing migration read-only commands reject arguments except one dry-run', () => {
   for (const name of ['audit-billing-migration-candidates', 'validate-billing-migration']) {
     assert.deepEqual(resolveDevelopmentScriptOptions(name, []), { dryRun: false, childArgs: [] })
@@ -554,73 +495,6 @@ test('billing migration read-only commands reject arguments except one dry-run',
     assert.throws(() => resolveDevelopmentScriptOptions(name, ['--unknown']), /unsupported option/)
     assert.throws(() => resolveDevelopmentScriptOptions(name, ['--dry-run', '--dry-run']), /unsupported option/)
   }
-})
-
-test('billing migration preparation requires a JSON cohort and explicit confirmation', () => {
-  const options = ['--input=private/cohort.json', '--confirm=billing-migration-preparation']
-  assert.deepEqual(resolveDevelopmentScriptOptions('prepare-billing-migration', options), {
-    dryRun: false,
-    childArgs: options,
-  })
-  assert.equal(resolveDevelopmentScriptOptions('prepare-billing-migration', [...options, '--dry-run']).dryRun, true)
-  assert.throws(
-    () => resolveDevelopmentScriptOptions('prepare-billing-migration', ['--input=private/cohort.json']),
-    /requires --confirm=billing-migration-preparation/,
-  )
-  assert.throws(
-    () => resolveDevelopmentScriptOptions('prepare-billing-migration', [
-      '--input=private/cohort.txt', '--confirm=billing-migration-preparation',
-    ]),
-    /valid JSON input path/,
-  )
-  assert.throws(
-    () => resolveDevelopmentScriptOptions('prepare-billing-migration', [...options, '--unknown']),
-    /unsupported option/,
-  )
-})
-
-test('legacy migration fixture requires one canonical account and explicit confirmation', () => {
-  const options = [
-    '--billing-account-id=billing_fixture_account01',
-    '--confirm=create-legacy-billing-migration-candidate',
-  ]
-  assert.deepEqual(resolveDevelopmentScriptOptions(
-    'create-legacy-billing-migration-candidate', options,
-  ), { dryRun: false, childArgs: options })
-  assert.equal(resolveDevelopmentScriptOptions(
-    'create-legacy-billing-migration-candidate', [...options, '--dry-run'],
-  ).dryRun, true)
-  assert.throws(
-    () => resolveDevelopmentScriptOptions('create-legacy-billing-migration-candidate', [options[1]]),
-    /exactly one --billing-account-id/,
-  )
-  assert.throws(
-    () => resolveDevelopmentScriptOptions('create-legacy-billing-migration-candidate', [options[0]]),
-    /requires --confirm=create-legacy-billing-migration-candidate/,
-  )
-  assert.throws(
-    () => resolveDevelopmentScriptOptions('create-legacy-billing-migration-candidate', [
-      '--billing-account-id=private/customer@example.com', options[1],
-    ]),
-    /valid canonical billing account ID/,
-  )
-})
-
-test('legacy migration fixture dry-run validates without loading TypeScript or opening a connection', () => {
-  const result = spawnSync(
-    process.execPath,
-    [
-      fileURLToPath(new URL('./development-script.mjs', import.meta.url)),
-      'create-legacy-billing-migration-candidate',
-      '--billing-account-id=billing_fixture_account01',
-      '--confirm=create-legacy-billing-migration-candidate',
-      '--dry-run',
-    ],
-    { cwd: process.cwd(), env: { ...process.env, ...developmentEnv }, encoding: 'utf8' },
-  )
-  assert.equal(result.status, 0, result.stderr)
-  assert.match(result.stdout, /Protected development script is ready/)
-  assert.doesNotMatch(result.stdout, /ts-node-dev|Loaded Prisma|Prisma schema/)
 })
 
 test('development billing account rotation requires an explicit account and confirmation', () => {

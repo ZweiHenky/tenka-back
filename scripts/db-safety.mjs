@@ -2,7 +2,6 @@ import { BILLING_CATALOG_POLICIES } from './billing-catalog-policy.mjs'
 
 export const PRISMA_COMMAND_AUTH = 'tenka-prisma-wrapper-v1'
 export const DEVELOPMENT_SCRIPT_AUTH = 'tenka-development-script-v1'
-export const PRODUCTION_BILLING_SCRIPT_AUTH = 'tenka-production-billing-script-v1'
 export const BILLING_CATALOG_PROMOTION_SCRIPT_AUTH = 'tenka-billing-catalog-promotion-script-v1'
 export const PREVIEW_FREE_GRANT_REPAIR_SCRIPT_AUTH = 'tenka-preview-free-grant-repair-script-v1'
 export const APPROVED_BILLING_CATALOG_VERSION = '2026-09-mx-v1'
@@ -187,57 +186,6 @@ export function resolvePreviewFreeGrantRepair(options, env = process.env) {
   return {
     billingAccountId,
     childArgs: [accountOptions[0], confirmation],
-    databaseUrl: runtime.href,
-    directDatabaseUrl: direct.href,
-    dryRun: options.includes('--dry-run'),
-  }
-}
-
-export function resolveProductionBillingMigrationPreparation(options, env = process.env) {
-  const accountPrefix = '--billing-account-id='
-  const confirmations = [
-    '--confirm=billing-migration-preparation',
-    '--confirm=production',
-    '--confirm-snapshot',
-  ]
-  const allowed = new Set([...confirmations, '--dry-run'])
-  const accountOptions = options.filter((option) => option.startsWith(accountPrefix))
-  if (options.some((option) => !allowed.has(option) && !option.startsWith(accountPrefix))) {
-    throw new Error('Production billing migration preparation received an unsupported option')
-  }
-  for (const confirmation of confirmations) {
-    if (options.filter((option) => option === confirmation).length !== 1) {
-      throw new Error(`Production billing migration preparation requires exactly one ${confirmation}`)
-    }
-  }
-  if (options.filter((option) => option === '--dry-run').length > 1) {
-    throw new Error('Production billing migration preparation received duplicate --dry-run options')
-  }
-  if (accountOptions.length < 1 || accountOptions.length > 10) {
-    throw new Error('Production billing migration preparation requires between 1 and 10 billing accounts')
-  }
-  const billingAccountIds = accountOptions.map((option) => option.slice(accountPrefix.length))
-  if (billingAccountIds.some((id) => !/^billing_[A-Za-z0-9_-]{8,100}$/.test(id))) {
-    throw new Error('Production billing migration preparation requires valid canonical billing account IDs')
-  }
-  if (new Set(billingAccountIds).size !== billingAccountIds.length) {
-    throw new Error('Production billing migration preparation requires unique billing accounts')
-  }
-
-  assertEnvironment(env, 'production')
-  assertRailwayProduction(env)
-  assertProductionMigrationApproval(env, options)
-  const runtime = assertNoSchemaOverride('DATABASE_URL', env.DATABASE_URL)
-  const direct = assertNoSchemaOverride('DIRECT_DATABASE_URL', env.DIRECT_DATABASE_URL)
-  if (direct.hostname.toLowerCase().includes('-pooler.')) {
-    throw new Error('DIRECT_DATABASE_URL must use a direct connection, not a pooled Neon endpoint')
-  }
-  if (databaseIdentity(runtime) !== databaseIdentity(direct)) {
-    throw new Error('DATABASE_URL and DIRECT_DATABASE_URL must target the same database')
-  }
-  return {
-    billingAccountIds,
-    childArgs: [...accountOptions, ...confirmations],
     databaseUrl: runtime.href,
     directDatabaseUrl: direct.href,
     dryRun: options.includes('--dry-run'),

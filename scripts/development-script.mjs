@@ -13,8 +13,6 @@ const scripts = {
   'approve-activate-billing-catalog': 'prisma/approve-activate-billing-catalog.ts',
   'reconcile-revenuecat-sandbox': 'prisma/reconcile-revenuecat-sandbox.ts',
   'audit-billing-migration-candidates': 'prisma/audit-billing-migration-candidates.ts',
-  'prepare-billing-migration': 'prisma/prepare-billing-migration.ts',
-  'create-legacy-billing-migration-candidate': 'prisma/create-legacy-billing-migration-candidate.ts',
   'rotate-development-billing-account': 'prisma/rotate-development-billing-account.ts',
   'reset-development-ad-free-attempt': 'prisma/reset-development-ad-free-attempt.ts',
   'recheck-development-ad-free': 'prisma/recheck-development-ad-free.ts',

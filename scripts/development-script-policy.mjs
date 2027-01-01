@@ -2,10 +2,7 @@ import { BILLING_CATALOG_POLICIES } from './billing-catalog-policy.mjs'
 
 const RECONCILIATION_CONFIRMATION = '--confirm=revenuecat-sandbox-reconciliation'
 const BILLING_ACCOUNT_OPTION = '--billing-account-id='
-const BILLING_MIGRATION_CONFIRMATION = '--confirm=billing-migration-preparation'
-const INPUT_OPTION = '--input='
 const FREE_FOUNDATION_CONFIRMATION = '--confirm=billing-free-foundation-reconciliation'
-const LEGACY_MIGRATION_FIXTURE_CONFIRMATION = '--confirm=create-legacy-billing-migration-candidate'
 const DEVELOPMENT_BILLING_ROTATION_CONFIRMATION = '--confirm=rotate-development-billing-account'
 
 function freeFoundationReconciliationOptions(options) {
@@ -29,30 +26,6 @@ function readOnlyOptions(name, options) {
     throw new Error(`${name} received an unsupported option`)
   }
   return { dryRun: options.includes('--dry-run'), childArgs: [] }
-}
-
-function billingMigrationPreparationOptions(options) {
-  const inputOptions = options.filter((option) => option.startsWith(INPUT_OPTION))
-  for (const option of options) {
-    if (![BILLING_MIGRATION_CONFIRMATION, '--dry-run'].includes(option) && !option.startsWith(INPUT_OPTION)) {
-      throw new Error('Billing migration preparation received an unsupported option')
-    }
-  }
-  if (inputOptions.length !== 1) throw new Error('Billing migration preparation requires exactly one --input')
-  if (options.filter((option) => option === BILLING_MIGRATION_CONFIRMATION).length !== 1) {
-    throw new Error(`Billing migration preparation requires ${BILLING_MIGRATION_CONFIRMATION}`)
-  }
-  if (options.filter((option) => option === '--dry-run').length > 1) {
-    throw new Error('Billing migration preparation received duplicate --dry-run options')
-  }
-  const input = inputOptions[0].slice(INPUT_OPTION.length)
-  if (!input || !input.toLowerCase().endsWith('.json') || input.includes('\0')) {
-    throw new Error('Billing migration preparation requires a valid JSON input path')
-  }
-  return {
-    dryRun: options.includes('--dry-run'),
-    childArgs: [inputOptions[0], BILLING_MIGRATION_CONFIRMATION],
-  }
 }
 
 function reconciliationOptions(options) {
@@ -80,31 +53,6 @@ function reconciliationOptions(options) {
   return {
     dryRun: options.includes('--dry-run'),
     childArgs: [accountOptions[0], RECONCILIATION_CONFIRMATION],
-  }
-}
-
-function legacyMigrationFixtureOptions(options) {
-  const accountOptions = options.filter((option) => option.startsWith(BILLING_ACCOUNT_OPTION))
-  const allowed = new Set([LEGACY_MIGRATION_FIXTURE_CONFIRMATION, '--dry-run'])
-  if (options.some((option) => !allowed.has(option) && !option.startsWith(BILLING_ACCOUNT_OPTION))) {
-    throw new Error('Legacy billing migration fixture received an unsupported option')
-  }
-  if (accountOptions.length !== 1) {
-    throw new Error('Legacy billing migration fixture requires exactly one --billing-account-id')
-  }
-  if (options.filter((option) => option === LEGACY_MIGRATION_FIXTURE_CONFIRMATION).length !== 1) {
-    throw new Error(`Legacy billing migration fixture requires ${LEGACY_MIGRATION_FIXTURE_CONFIRMATION}`)
-  }
-  if (options.filter((option) => option === '--dry-run').length > 1) {
-    throw new Error('Legacy billing migration fixture received duplicate --dry-run options')
-  }
-  const billingAccountId = accountOptions[0].slice(BILLING_ACCOUNT_OPTION.length)
-  if (!/^billing_[A-Za-z0-9_-]{8,100}$/.test(billingAccountId)) {
-    throw new Error('Legacy billing migration fixture requires a valid canonical billing account ID')
-  }
-  return {
-    dryRun: options.includes('--dry-run'),
-    childArgs: [accountOptions[0], LEGACY_MIGRATION_FIXTURE_CONFIRMATION],
   }
 }
 
@@ -180,8 +128,6 @@ export function resolveDevelopmentScriptOptions(name, options) {
     return readOnlyOptions(name, options)
   }
   if (name === 'audit-billing-operational-control') return readOnlyOptions(name, options)
-  if (name === 'prepare-billing-migration') return billingMigrationPreparationOptions(options)
-  if (name === 'create-legacy-billing-migration-candidate') return legacyMigrationFixtureOptions(options)
   if (name === 'rotate-development-billing-account') return developmentBillingRotationOptions(options)
   if (name === 'reconcile-billing-free-foundation') return freeFoundationReconciliationOptions(options)
   if (name === 'assign-teams' && !options.includes('--confirm=assign-teams')) {
@@ -193,9 +139,6 @@ export function resolveDevelopmentScriptOptions(name, options) {
 export const developmentScriptPolicyInternals = {
   BILLING_ACCOUNT_OPTION,
   DEVELOPMENT_BILLING_ROTATION_CONFIRMATION,
-  BILLING_MIGRATION_CONFIRMATION,
   FREE_FOUNDATION_CONFIRMATION,
-  INPUT_OPTION,
-  LEGACY_MIGRATION_FIXTURE_CONFIRMATION,
   RECONCILIATION_CONFIRMATION,
 }
