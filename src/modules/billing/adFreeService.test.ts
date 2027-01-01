@@ -94,9 +94,16 @@ describe('ad-free coverage and durable commerce', () => {
   });
 
   it('never reopens the store for an idempotent replay', async () => {
-    mocks.attempt.mockResolvedValueOnce({ id: 'previous', kind: 'RESTORE', store: 'APPLE', terminalAt: now });
+    mocks.attempt.mockResolvedValueOnce({ id: 'previous', kind: 'RESTORE', store: 'APPLE', environment: 'PREVIEW', terminalAt: now });
     await expect(startAdFreeAttempt('owner', { store: 'APPLE', kind: 'RESTORE' }, 'restore-key')).resolves.toMatchObject({ attemptId: 'previous', openStore: false });
     expect(mocks.create).not.toHaveBeenCalled();
+  });
+
+  it('never returns an attempt from another environment on replay', async () => {
+    mocks.attempt.mockResolvedValueOnce({ id: 'previous', kind: 'RESTORE', store: 'APPLE', environment: 'PRODUCTION' });
+    await expect(startAdFreeAttempt('owner', { store: 'APPLE', kind: 'RESTORE' }, 'restore-key')).rejects.toMatchObject({ statusCode: 409 });
+    expect(mocks.create).not.toHaveBeenCalled();
+    expect(mocks.schedule).not.toHaveBeenCalled();
   });
 
   it('blocks a second operation while an ambiguous purchase is unresolved', async () => {
@@ -106,6 +113,7 @@ describe('ad-free coverage and durable commerce', () => {
 
   it('cannot report an outcome for another owner', async () => {
     await expect(reportAdFreeOutcome('owner', 'foreign-attempt', 'SUCCESS')).rejects.toMatchObject({ statusCode: 404 });
+    expect(mocks.attempt).toHaveBeenCalledWith({ where: { id: 'foreign-attempt', billingAccountId: 'billing-test', environment: 'PREVIEW' } });
     expect(mocks.updateMany).not.toHaveBeenCalled();
   });
 

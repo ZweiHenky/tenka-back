@@ -78,7 +78,7 @@ export async function getAdFreeState(userId: string) {
     where: { billingAccountId_environment: { billingAccountId: account.id, environment: environment() } },
   }) : null;
   const attempt = account && env.BILLING_AD_FREE_ENABLED ? await prisma.billingAdFreeAttempt.findFirst({
-    where: { billingAccountId: account.id, terminalAt: null }, orderBy: { createdAt: 'desc' },
+    where: { billingAccountId: account.id, environment: environment(), terminalAt: null }, orderBy: { createdAt: 'desc' },
     select: { id: true, kind: true, store: true, status: true },
   }) : null;
   const management = await resolveLeaguePlan(userId);
@@ -108,10 +108,13 @@ export async function startAdFreeAttempt(userId: string, input: { store: 'APPLE'
     await acquireBillingAccountLock(tx, account.id);
     const replay = await tx.billingAdFreeAttempt.findUnique({ where: { billingAccountId_idempotencyKey: { billingAccountId: account.id, idempotencyKey } } });
     if (replay) {
-      if (replay.store !== input.store || replay.kind !== input.kind) throw new ConflictError('La solicitud ya se usó para otra operación');
+      if (replay.environment !== environment() || replay.store !== input.store || replay.kind !== input.kind) {
+        throw new ConflictError('La solicitud ya se usó para otra operación');
+      }
       // Never reopen a store for a replay, including a completed attempt.
       return { attemptId: replay.id, openStore: false };
     }
+    // The partial unique index allows only one open attempt across all environments.
     const pending = await tx.billingAdFreeAttempt.findFirst({ where: { billingAccountId: account.id, terminalAt: null } });
     if (pending) throw new AppError(409, 'Hay una operación pendiente de verificación. Sincroniza antes de continuar.', 'AD_FREE_ATTEMPT_PENDING');
     if (input.kind === 'PURCHASE') {
@@ -132,11 +135,12 @@ export async function startAdFreeAttempt(userId: string, input: { store: 'APPLE'
 export async function reportAdFreeOutcome(userId: string, attemptId: string, outcome: 'SUCCESS' | 'CANCELED' | 'PENDING' | 'AMBIGUOUS' | 'NOT_OPENED') {
   const account = await prisma.billingAccount.findUnique({ where: { userId }, select: { id: true } });
   if (!account) throw new NotFoundError('Cuenta de facturación');
-  const attempt = await prisma.billingAdFreeAttempt.findFirst({ where: { id: attemptId, billingAccountId: account.id } });
+  const where = { id: attemptId, billingAccountId: account.id, environment: environment() };
+  const attempt = await prisma.billingAdFreeAttempt.findFirst({ where });
   if (!attempt) throw new NotFoundError('Operación');
   if (!attempt.terminalAt) {
     // First outcome wins; retries cannot turn an ambiguous purchase into a cancellation.
-    await prisma.billingAdFreeAttempt.updateMany({ where: { id: attempt.id, terminalAt: null, sdkOutcome: null }, data: { sdkOutcome: outcome, status: 'VERIFYING' } });
+    await prisma.billingAdFreeAttempt.updateMany({ where: { ...where, terminalAt: null, sdkOutcome: null }, data: { sdkOutcome: outcome, status: 'VERIFYING' } });
   }
   return syncAdFree(userId);
 }
