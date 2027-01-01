@@ -1,4 +1,4 @@
-import { AppError, ConflictError, NotFoundError, ValidationError } from '../../utils/errors';
+import { ConflictError, NotFoundError, ValidationError } from '../../utils/errors';
 import { assertDivisionWritable, isDivisionWritable } from '../../utils/divisionState';
 import { campeonRepository } from '../campeon/repository';
 import { divisionRepository } from './repository';
@@ -18,15 +18,9 @@ import { acquireAccountQuotaLock, assertAccountQuotaDelta, isActiveDivisionCode 
 import {
   assertMigrationAllowsResourceCreation,
   closeFreeManagementGrantForDeletedResource,
-  ensureInitialFreeManagementGrant,
-  resolveAccountAccessPolicy,
 } from '../billing/service';
 import { observeResourceAccessShadowInTransaction } from '../billing/resourceAccessShadow';
-import { assignDivisionCapacityInTransaction } from '../billing/capacityAssignment';
-import { env } from '../../config/env';
-import { resolveDivisionAccessShadowInTransaction } from '../billing/resourceAccessResolver';
 import { assertLeaguePlanAccess, leaguePlanAccess, managementAccessForPlan, recordCreatedDivision, resolveLeaguePlan } from '../billing/leaguePlan';
-import { CAPACITY_BILLING_ENABLED } from '../../utils/managementLimits';
 
 async function assertLigaOwner(ligaId: string, actor: AuthenticatedUser): Promise<{ id: string; userId: string }> {
   const liga = await prisma.liga.findFirst({
@@ -209,39 +203,6 @@ export const divisionService = {
             activeDivisions: isActiveDivisionCode(estado.codigo) ? 1 : 0,
           });
 
-          const policy = CAPACITY_BILLING_ENABLED
-            ? await resolveAccountAccessPolicy(lockedLeague.userId, tx)
-            : null;
-          let paidPeriodId: string | null = null;
-          if (policy?.effectiveAccess === 'LOCAL_GRACE') {
-            throw new AppError(
-              403,
-              'No se pueden consumir slots nuevos durante la gracia local',
-              'BILLING_LOCAL_GRACE_READ_ONLY',
-            );
-          }
-          if (policy?.effectiveAccess === 'PAID') {
-            if (!policy.canConsumePaidSlot || !policy.billingAccountId) {
-              throw new AppError(422, 'No hay un slot disponible para la división', 'BILLING_CAPACITY_REQUIRED');
-            }
-            const [{ now }] = await tx.$queryRaw<Array<{ now: Date }>>`SELECT NOW() AS now`;
-            const period = await tx.billingPeriod.findFirst({
-              where: {
-                billingAccountId: policy.billingAccountId,
-                effectiveStart: { lte: now },
-                effectiveEnd: { gt: now },
-                OR: [{ endedEarlyAt: null }, { endedEarlyAt: { gt: now } }],
-              },
-              orderBy: [{ effectiveStart: 'desc' }, { id: 'desc' }],
-              select: { id: true },
-            });
-            if (!period) {
-              throw new AppError(409, 'No existe un periodo pagado vigente', 'BILLING_EVIDENCE_INVALID');
-            }
-            await tx.$queryRaw`SELECT "id" FROM billing_periods WHERE "id" = ${period.id} FOR UPDATE`;
-            paidPeriodId = period.id;
-          }
-
           if (horariosPorCancha?.length) {
             await acquireLeagueScheduleLock(tx, data.ligaId);
           }
@@ -252,15 +213,6 @@ export const divisionService = {
             ...(premios !== undefined ? { premios: prizeNestedWrite(premios, false) } : {}),
           }, tx);
           await recordCreatedDivision(tx, lockedLeague.userId, lockedLeague.id, created.id);
-          if (paidPeriodId) {
-            await assignDivisionCapacityInTransaction(tx, {
-              billingPeriodId: paidPeriodId,
-              divisionId: created.id,
-              assignmentSource: 'DIRECT',
-            });
-          } else if (CAPACITY_BILLING_ENABLED) {
-            await ensureInitialFreeManagementGrant(tx, lockedLeague.userId, created.id);
-          }
 
           if (horariosPorCancha?.length) {
             const summary = await replaceCourtSchedules(tx, created.id, data.ligaId, horariosPorCancha);

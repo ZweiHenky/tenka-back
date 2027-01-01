@@ -11,9 +11,6 @@ import { signalBackgroundJob } from '../../workers/jobSignals';
 import { acquireAccountQuotaLock, assertAccountQuotaDelta } from '../../utils/accountQuota';
 import { assertMigrationAllowsResourceCreation, closeFreeManagementGrantForDeletedResource } from '../billing/service';
 import { observeResourceAccessShadowInTransaction } from '../billing/resourceAccessShadow';
-import { resolveLeagueAccessShadowInTransaction } from '../billing/resourceAccessResolver';
-import { env } from '../../config/env';
-import { CAPACITY_BILLING_ENABLED } from '../../utils/managementLimits';
 import { getAdFreeCoverageForOwner } from '../billing/adFreeService';
 import { leaguePlanAccess, recordCreatedLeague } from '../billing/leaguePlan';
 
@@ -113,20 +110,6 @@ export const ligaService = {
   async getById(id: string, actor?: AuthenticatedUser): Promise<LigaEntity> {
     const liga = await ligaRepository.findVisibleById(id, actor);
     if (!liga) throw new NotFoundError('Liga');
-    if (CAPACITY_BILLING_ENABLED && env.BILLING_RESOURCE_ACCESS_ENFORCEMENT_ENABLED
-      && actor
-      && (actor.rol === 'ADMINISTRADOR' || actor.id === liga.userId)) {
-      const decision = await prisma.$transaction((tx) => resolveLeagueAccessShadowInTransaction(tx, {
-        leagueId: id,
-        actor,
-      }));
-      return {
-        ...liga, managementAccess: decision.access, managementReason: decision.reason,
-        migrationOverlayActive: decision.migrationOverlayActive,
-        migrationDeadline: decision.migrationDeadline,
-        migrationPaused: decision.migrationPaused,
-      };
-    }
     const adCoverage = await getAdFreeCoverageForOwner(liga.userId, id);
     if (actor && (actor.id === liga.userId || actor.rol === 'ADMINISTRADOR')) {
       const access = actor.rol === 'ADMINISTRADOR' ? { managementAccess: 'FULL' as const, managementReason: 'ADMIN' }

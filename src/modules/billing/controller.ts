@@ -55,10 +55,9 @@ import {
   previewBillingChange,
 } from './changePreviewService';
 import {
-  billingMigrationActivationParamsSchema,
   billingMigrationSelectionBodySchema,
 } from './migrationLifecycleValidator';
-import { activateBillingMigration, selectMigrationFreeDivision } from './migrationLifecycleService';
+import { selectMigrationFreeDivision } from './migrationLifecycleService';
 import {
   billingMigrationAdminListQuerySchema,
   billingMigrationAdminParamsSchema,
@@ -69,63 +68,12 @@ import {
   getAdminBillingMigrationSummary,
   listAdminBillingMigrations,
 } from './adminMigrationService';
-import {
-  billingMigrationActivationIdempotencyKeySchema,
-  billingMigrationActivationReviewApprovalBodySchema,
-  billingMigrationActivationReviewBodySchema,
-  billingMigrationActivationReviewParamsSchema,
-  billingMigrationReviewedActivationBodySchema,
-} from './migrationActivationReviewValidator';
-import {
-  approveBillingMigrationActivationReview,
-  createBillingMigrationActivationReview,
-  getBillingMigrationActivationReview,
-} from './migrationActivationReviewService';
-
 function validated<T>(result: { success: true; data: T } | { success: false; error: ZodError }): T {
   if (!result.success) throw new ValidationError(firstIssueMessage(result.error));
   return result.data;
 }
 
 export const billingController = {
-  async createMigrationActivationReview(req: Request, res: Response, next: NextFunction) {
-    try {
-      const review = validated(billingMigrationActivationReviewBodySchema.safeParse(req.body));
-      const idempotencyKey = validated(billingMigrationActivationIdempotencyKeySchema.safeParse(req.get('Idempotency-Key')));
-      const data = await createBillingMigrationActivationReview({
-        review, idempotencyKey, actor: { userId: req.user!.id, requestId: req.requestId },
-      });
-      res.status(201).json({ success: true, data });
-    } catch (error) {
-      next(error);
-    }
-  },
-
-  async migrationActivationReview(req: Request, res: Response, next: NextFunction) {
-    try {
-      const { reviewId } = validated(billingMigrationActivationReviewParamsSchema.safeParse(req.params));
-      ok(res, await getBillingMigrationActivationReview(reviewId, {
-        userId: req.user!.id, requestId: req.requestId,
-      }));
-    } catch (error) {
-      next(error);
-    }
-  },
-
-  async approveMigrationActivationReview(req: Request, res: Response, next: NextFunction) {
-    try {
-      const { reviewId } = validated(billingMigrationActivationReviewParamsSchema.safeParse(req.params));
-      const approval = validated(billingMigrationActivationReviewApprovalBodySchema.safeParse(req.body));
-      const idempotencyKey = validated(billingMigrationActivationIdempotencyKeySchema.safeParse(req.get('Idempotency-Key')));
-      ok(res, await approveBillingMigrationActivationReview({
-        reviewId, approval, idempotencyKey,
-        actor: { userId: req.user!.id, requestId: req.requestId },
-      }));
-    } catch (error) {
-      next(error);
-    }
-  },
-
   async migrationSummary(req: Request, res: Response, next: NextFunction) {
     try {
       validated(billingMigrationAdminSummaryQuerySchema.safeParse(req.query));
@@ -153,20 +101,6 @@ export const billingController = {
       const { billingAccountId } = validated(billingMigrationAdminParamsSchema.safeParse(req.params));
       ok(res, await getAdminBillingMigration(billingAccountId, {
         userId: req.user!.id, requestId: req.requestId,
-      }));
-    } catch (error) {
-      next(error);
-    }
-  },
-
-  async activateMigration(req: Request, res: Response, next: NextFunction) {
-    try {
-      const { billingAccountId } = validated(billingMigrationActivationParamsSchema.safeParse(req.params));
-      const { reason, reviewId } = validated(billingMigrationReviewedActivationBodySchema.safeParse(req.body));
-      const idempotencyKey = validated(billingMigrationActivationIdempotencyKeySchema.safeParse(req.get('Idempotency-Key')));
-      ok(res, await activateBillingMigration({
-        billingAccountId, reason, reviewId, idempotencyKey,
-        actor: { userId: req.user!.id, requestId: req.requestId },
       }));
     } catch (error) {
       next(error);

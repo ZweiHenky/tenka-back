@@ -16,10 +16,6 @@ const mocks = vi.hoisted(() => ({
   migrationSummary: vi.fn(),
   listMigrations: vi.fn(),
   migration: vi.fn(),
-  createMigrationActivationReview: vi.fn(),
-  migrationActivationReview: vi.fn(),
-  approveMigrationActivationReview: vi.fn(),
-  activateMigration: vi.fn(),
   selectMigrationDivision: vi.fn(),
   purchaseSelection: vi.fn(),
   updatePurchaseSelection: vi.fn(),
@@ -58,10 +54,6 @@ vi.mock('./controller', () => ({
     migrationSummary: mocks.migrationSummary,
     listMigrations: mocks.listMigrations,
     migration: mocks.migration,
-    createMigrationActivationReview: mocks.createMigrationActivationReview,
-    migrationActivationReview: mocks.migrationActivationReview,
-    approveMigrationActivationReview: mocks.approveMigrationActivationReview,
-    activateMigration: mocks.activateMigration,
     selectMigrationDivision: mocks.selectMigrationDivision,
     purchaseSelection: mocks.purchaseSelection,
     updatePurchaseSelection: mocks.updatePurchaseSelection,
@@ -189,25 +181,10 @@ describe('billing routes', () => {
       mocks.destructiveOperationLimiter,
       mocks.replayWebhookEvent,
     ]);
-    expect(activateMigrationLayer.route.stack.map((entry: any) => entry.handle)).toEqual([
-      mocks.requireAdminRole,
-      mocks.destructiveOperationLimiter,
-      mocks.activateMigration,
-    ]);
-    expect(createMigrationReviewLayer.route.stack.map((entry: any) => entry.handle)).toEqual([
-      mocks.requireAdminRole,
-      mocks.destructiveOperationLimiter,
-      mocks.createMigrationActivationReview,
-    ]);
-    expect(migrationReviewLayer.route.stack.map((entry: any) => entry.handle)).toEqual([
-      mocks.requireAdminRole,
-      mocks.migrationActivationReview,
-    ]);
-    expect(approveMigrationReviewLayer.route.stack.map((entry: any) => entry.handle)).toEqual([
-      mocks.requireAdminRole,
-      mocks.destructiveOperationLimiter,
-      mocks.approveMigrationActivationReview,
-    ]);
+    expect(activateMigrationLayer).toBeUndefined();
+    expect(createMigrationReviewLayer).toBeUndefined();
+    expect(migrationReviewLayer).toBeUndefined();
+    expect(approveMigrationReviewLayer).toBeUndefined();
     expect(migrationSummaryLayer.route.stack.map((entry: any) => entry.handle)).toEqual([
       mocks.requireAdminRole,
       mocks.migrationSummary,

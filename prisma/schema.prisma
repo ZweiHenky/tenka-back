@@ -264,22 +264,6 @@ enum BillingMigrationAccessStatus {
   REPLACED
 }
 
-enum BillingMigrationActivationReviewStatus {
-  PENDING_REVIEW
-  APPROVED
-  BLOCKED
-  REJECTED
-  INVALIDATED
-  COMPLETED
-  EXPIRED
-}
-
-enum BillingMigrationActivationItemStatus {
-  ELIGIBLE
-  BLOCKED
-  ACTIVATED
-}
-
 enum BillingPurchaseSelectionStatus {
   DRAFT
   LOCKED
@@ -524,7 +508,6 @@ model BillingMigrationAccess {
   deadline                       DateTime?                    @db.Timestamptz(3)
   activatedAt                    DateTime?                    @db.Timestamptz(3)
   appliedAt                      DateTime?                    @db.Timestamptz(3)
-  activationReviewItemId         String?                      @unique
   createdAt                      DateTime                     @default(now())
   updatedAt                      DateTime                     @updatedAt
 
@@ -532,60 +515,9 @@ model BillingMigrationAccess {
   divisions      BillingMigrationDivision[]
   pauseApplications BillingMigrationPauseApplication[]
   sourceFreeGrant FreeManagementGrant?
-  activationReviewItems BillingMigrationActivationReviewItem[] @relation("ReviewedMigration")
-  activationReviewItem BillingMigrationActivationReviewItem? @relation("ActivatedMigrationReviewItem", fields: [activationReviewItemId], references: [id], onDelete: Restrict, map: "billing_migrations_activation_review_item_fkey")
 
   @@index([status, preparedAt(sort: Desc), id(sort: Desc)], map: "billing_migration_accesses_status_prepared_id_idx")
   @@map("billing_migration_accesses")
-}
-
-model BillingMigrationActivationReview {
-  id                         String                                 @id
-  environment                BillingEnvironment
-  status                     BillingMigrationActivationReviewStatus
-  cohortHash                 String
-  cohortCount                Int
-  reason                     String
-  requestedByAdminIdSnapshot String
-  approvedByAdminIdSnapshot  String?
-  requestedAt                DateTime                               @db.Timestamptz(3)
-  approvedAt                 DateTime?                              @db.Timestamptz(3)
-  expiresAt                  DateTime                               @db.Timestamptz(3)
-  operationalControlVersion  Int
-  version                    Int                                    @default(1)
-  createdAt                  DateTime                               @default(now())
-  updatedAt                  DateTime                               @updatedAt
-
-  items BillingMigrationActivationReviewItem[]
-
-  @@index([status, expiresAt, id], map: "billing_migration_activation_reviews_status_expiry_idx")
-  @@index([environment, status, requestedAt(sort: Desc), id(sort: Desc)], map: "billing_migration_reviews_env_status_requested_idx")
-  @@map("billing_migration_activation_reviews")
-}
-
-model BillingMigrationActivationReviewItem {
-  id                String                               @id
-  reviewId          String
-  billingAccountId  String
-  migrationAccessId String?
-  stateFingerprint  String
-  eligibilityStatus BillingMigrationActivationItemStatus
-  blockerCodes      Json
-  preparedDivisionCount Int
-  liveDivisionCount Int
-  activatedAt       DateTime?                            @db.Timestamptz(3)
-  createdAt         DateTime                             @default(now())
-  updatedAt         DateTime                             @updatedAt
-
-  review BillingMigrationActivationReview @relation(fields: [reviewId], references: [id], onDelete: Restrict, map: "billing_migration_review_items_review_fkey")
-  migrationAccess BillingMigrationAccess? @relation("ReviewedMigration", fields: [migrationAccessId], references: [id], onDelete: Restrict, map: "billing_migration_review_items_migration_fkey")
-  activatedMigration BillingMigrationAccess? @relation("ActivatedMigrationReviewItem")
-
-  @@unique([reviewId, billingAccountId], map: "billing_migration_review_items_review_account_key")
-  @@unique([reviewId, migrationAccessId], map: "billing_migration_review_items_review_migration_key")
-  @@index([reviewId, eligibilityStatus, id], map: "billing_migration_review_items_review_status_idx")
-  @@index([billingAccountId, reviewId], map: "billing_migration_review_items_account_review_idx")
-  @@map("billing_migration_activation_review_items")
 }
 
 model BillingOperationalPause {

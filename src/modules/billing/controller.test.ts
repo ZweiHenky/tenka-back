@@ -17,11 +17,7 @@ const mocks = vi.hoisted(() => ({
   confirmBillingChange: vi.fn(),
   confirmBillingChangeFinalStep: vi.fn(),
   abandonBillingChangeOperation: vi.fn(),
-  activateBillingMigration: vi.fn(),
   selectMigrationFreeDivision: vi.fn(),
-  createBillingMigrationActivationReview: vi.fn(),
-  getBillingMigrationActivationReview: vi.fn(),
-  approveBillingMigrationActivationReview: vi.fn(),
   getAdminBillingMigration: vi.fn(),
   getAdminBillingMigrationSummary: vi.fn(),
   listAdminBillingMigrations: vi.fn(),
@@ -54,13 +50,7 @@ vi.mock('./changePreviewService', () => ({
   abandonBillingChangeOperation: mocks.abandonBillingChangeOperation,
 }));
 vi.mock('./migrationLifecycleService', () => ({
-  activateBillingMigration: mocks.activateBillingMigration,
   selectMigrationFreeDivision: mocks.selectMigrationFreeDivision,
-}));
-vi.mock('./migrationActivationReviewService', () => ({
-  createBillingMigrationActivationReview: mocks.createBillingMigrationActivationReview,
-  getBillingMigrationActivationReview: mocks.getBillingMigrationActivationReview,
-  approveBillingMigrationActivationReview: mocks.approveBillingMigrationActivationReview,
 }));
 vi.mock('./adminMigrationService', () => ({
   getAdminBillingMigration: mocks.getAdminBillingMigration,
@@ -69,80 +59,6 @@ vi.mock('./adminMigrationService', () => ({
 }));
 
 import { billingController } from './controller';
-
-describe('billingController migration activation review', () => {
-  beforeEach(() => vi.clearAllMocks());
-
-  it('creates a review with normalized input, idempotency and administrator context', async () => {
-    const review = { id: 'review-1', status: 'PENDING' };
-    mocks.createBillingMigrationActivationReview.mockResolvedValue(review);
-    const req = {
-      user: { id: 'admin-1' }, requestId: 'request-1',
-      body: {
-        billingAccountIds: [' billing_account_1 ', 'billing_account_2'],
-        reason: ' Review migration activation batch ',
-      },
-      get: vi.fn().mockReturnValue('review-create-1'),
-    } as any;
-    const res = { status: vi.fn().mockReturnThis(), json: vi.fn() } as any;
-    const next = vi.fn();
-
-    await billingController.createMigrationActivationReview(req, res, next);
-
-    expect(mocks.createBillingMigrationActivationReview).toHaveBeenCalledWith({
-      review: {
-        billingAccountIds: ['billing_account_1', 'billing_account_2'],
-        reason: 'Review migration activation batch',
-      },
-      idempotencyKey: 'review-create-1',
-      actor: { userId: 'admin-1', requestId: 'request-1' },
-    });
-    expect(res.status).toHaveBeenCalledWith(201);
-    expect(res.json).toHaveBeenCalledWith({ success: true, data: review });
-    expect(next).not.toHaveBeenCalled();
-  });
-
-  it('gets a normalized review id with administrator audit context', async () => {
-    const review = { id: 'review-1', status: 'PENDING' };
-    mocks.getBillingMigrationActivationReview.mockResolvedValue(review);
-    const req = {
-      user: { id: 'admin-1' }, requestId: 'request-2', params: { reviewId: ' review-1 ' },
-    } as any;
-    const res = { status: vi.fn().mockReturnThis(), json: vi.fn() } as any;
-    const next = vi.fn();
-
-    await billingController.migrationActivationReview(req, res, next);
-
-    expect(mocks.getBillingMigrationActivationReview).toHaveBeenCalledWith('review-1', {
-      userId: 'admin-1', requestId: 'request-2',
-    });
-    expect(res.json).toHaveBeenCalledWith({ success: true, data: review });
-    expect(next).not.toHaveBeenCalled();
-  });
-
-  it('approves a review with normalized input, idempotency and administrator context', async () => {
-    const review = { id: 'review-1', status: 'APPROVED', version: 2 };
-    mocks.approveBillingMigrationActivationReview.mockResolvedValue(review);
-    const req = {
-      user: { id: 'admin-1' }, requestId: 'request-3', params: { reviewId: ' review-1 ' },
-      body: { expectedVersion: 1, reason: ' Approve reviewed migration batch ' },
-      get: vi.fn().mockReturnValue('review-approve-1'),
-    } as any;
-    const res = { status: vi.fn().mockReturnThis(), json: vi.fn() } as any;
-    const next = vi.fn();
-
-    await billingController.approveMigrationActivationReview(req, res, next);
-
-    expect(mocks.approveBillingMigrationActivationReview).toHaveBeenCalledWith({
-      reviewId: 'review-1',
-      approval: { expectedVersion: 1, reason: 'Approve reviewed migration batch' },
-      idempotencyKey: 'review-approve-1',
-      actor: { userId: 'admin-1', requestId: 'request-3' },
-    });
-    expect(res.json).toHaveBeenCalledWith({ success: true, data: review });
-    expect(next).not.toHaveBeenCalled();
-  });
-});
 
 describe('billingController migration inspection', () => {
   beforeEach(() => vi.clearAllMocks());
@@ -261,84 +177,6 @@ describe('billingController migration inspection', () => {
 
 describe('billingController migration lifecycle', () => {
   beforeEach(() => vi.clearAllMocks());
-
-  it('validates and activates a billing migration as the authenticated administrator', async () => {
-    const migration = { id: 'migration-1', status: 'SELECTION_REQUIRED' };
-    mocks.activateBillingMigration.mockResolvedValue(migration);
-    const req = {
-      user: { id: 'admin-1' },
-      requestId: 'request-1',
-      params: { billingAccountId: ' billing-1 ' },
-      body: { reviewId: ' review-1 ', reason: ' Approve legacy account migration ' },
-      get: vi.fn().mockReturnValue('migration-activate-1'),
-    } as any;
-    const res = { status: vi.fn().mockReturnThis(), json: vi.fn() } as any;
-    const next = vi.fn();
-
-    await billingController.activateMigration(req, res, next);
-
-    expect(mocks.activateBillingMigration).toHaveBeenCalledWith({
-      billingAccountId: 'billing-1',
-      reason: 'Approve legacy account migration',
-      reviewId: 'review-1',
-      idempotencyKey: 'migration-activate-1',
-      actor: { userId: 'admin-1', requestId: 'request-1' },
-    });
-    expect(res.json).toHaveBeenCalledWith({ success: true, data: migration });
-    expect(next).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    {
-      name: 'an empty billing account id',
-      params: { billingAccountId: ' ' },
-      body: { reviewId: 'review-1', reason: 'Approve legacy account migration' },
-      field: 'billingAccountId',
-    },
-    {
-      name: 'a short activation reason',
-      params: { billingAccountId: 'billing-1' },
-      body: { reviewId: 'review-1', reason: 'too short' },
-      field: 'reason',
-    },
-    {
-      name: 'a missing review id',
-      params: { billingAccountId: 'billing-1' },
-      body: { reason: 'Approve legacy account migration' },
-      field: 'reviewId',
-    },
-  ])('rejects $name before activating', async ({ params, body, field }) => {
-    const res = { status: vi.fn().mockReturnThis(), json: vi.fn() } as any;
-    const next = vi.fn();
-
-    await billingController.activateMigration({
-      user: { id: 'admin-1' }, requestId: 'request-1', params, body,
-      get: vi.fn().mockReturnValue('migration-activate-1'),
-    } as any, res, next);
-
-    expect(mocks.activateBillingMigration).not.toHaveBeenCalled();
-    expect(res.json).not.toHaveBeenCalled();
-    expect(next).toHaveBeenCalledWith(expect.objectContaining({
-      statusCode: 422,
-      message: expect.stringContaining(field),
-    }));
-  });
-
-  it('requires an Idempotency-Key before activating', async () => {
-    const res = { status: vi.fn().mockReturnThis(), json: vi.fn() } as any;
-    const next = vi.fn();
-
-    await billingController.activateMigration({
-      user: { id: 'admin-1' }, requestId: 'request-1',
-      params: { billingAccountId: 'billing-1' },
-      body: { reviewId: 'review-1', reason: 'Approve legacy account migration' },
-      get: vi.fn().mockReturnValue(undefined),
-    } as any, res, next);
-
-    expect(mocks.activateBillingMigration).not.toHaveBeenCalled();
-    expect(res.json).not.toHaveBeenCalled();
-    expect(next).toHaveBeenCalledWith(expect.objectContaining({ statusCode: 422 }));
-  });
 
   it('validates and selects a captured division for the authenticated league user', async () => {
     const migration = { id: 'migration-1', status: 'SELECTED' };
