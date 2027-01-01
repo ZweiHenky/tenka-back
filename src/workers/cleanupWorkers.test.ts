@@ -11,6 +11,12 @@ afterEach(() => {
 });
 
 describe('background billing jobs', () => {
+  it('registra la limpieza de notificaciones sin depender de las compras', () => {
+    env.BILLING_REVENUECAT_ENABLED = false;
+    expect(backgroundJobDefinitions().filter(({ name }) => name === 'notification-retention'))
+      .toEqual([{ name: 'notification-retention', run: expect.any(Function), maxMaintenanceBatches: 10 }]);
+  });
+
   it('does not register provider jobs while RevenueCat is disabled', () => {
     env.BILLING_REVENUECAT_ENABLED = false;
     env.BILLING_PERIODIC_RECONCILIATION_ENABLED = false;

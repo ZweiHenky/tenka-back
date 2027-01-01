@@ -1,6 +1,7 @@
 import { cleanupService } from '../modules/cleanup/service';
 import { mediaService } from '../modules/media/service';
 import { notificationService } from '../modules/notification/service';
+import { pruneNotificationHistory } from '../modules/notification/retention';
 import { env } from '../config/env';
 import { processWebhookEvents, purgeProcessedWebhookPayloads } from '../modules/billing/webhookWorker';
 import { processPeriodicReconciliations } from '../modules/billing/periodicReconciliationWorker';
@@ -23,6 +24,7 @@ export function backgroundJobDefinitions(): JobDefinition[] {
     { name: 'media-intents', run: () => mediaService.cleanupExpiredIntents() },
     { name: 'tag-cleanup', run: () => cleanupService.processTagCleanupJobs() },
     { name: 'notification-outbox', run: () => notificationService.processOutboxJobs() },
+    { name: 'notification-retention', run: pruneNotificationHistory, maxMaintenanceBatches: 10 },
     { name: 'billing-grace-expiry', run: () => processBillingGraceExpirations() },
     { name: 'billing-migration-expiry', run: () => processBillingMigrationExpirations() },
   ];

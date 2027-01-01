@@ -40,7 +40,22 @@ async function audit() {
           'partidos_rondaPlayoffId_idx', 'partidos_rondaPlayoffId_fecha_idx',
           'tandas_arbitrales_ligaId_idx', 'tandas_arbitrales_ligaId_nombre_key'
         ) ORDER BY s.indexrelname`;
-      return { statsReset: meta.reset, links, legacy, indexes };
+      const retention = await tx.$queryRaw`
+        SELECT 'notices' AS queue, status::text AS state, count(*)::int AS expired
+        FROM public.notification_outbox
+        WHERE "lockedBy" IS NULL AND "leaseUntil" IS NULL AND "aggregationKey" IS NULL
+          AND "updatedAt" <= (NOW() AT TIME ZONE 'UTC') - CASE status
+            WHEN 'SENT' THEN INTERVAL '30 days' WHEN 'CANCELLED' THEN INTERVAL '15 days'
+            WHEN 'DEAD' THEN INTERVAL '90 days' END
+        GROUP BY status
+        UNION ALL
+        SELECT 'tags', status::text, count(*)::int
+        FROM public.onesignal_tag_cleanup_jobs
+        WHERE "lockedBy" IS NULL AND "leaseUntil" IS NULL
+          AND "updatedAt" <= (NOW() AT TIME ZONE 'UTC') - CASE status
+            WHEN 'SYNCED' THEN INTERVAL '30 days' WHEN 'DEAD' THEN INTERVAL '90 days' END
+        GROUP BY status`;
+      return { statsReset: meta.reset, links, legacy, indexes, retention };
     }, { isolationLevel: 'RepeatableRead' });
   } finally {
     await prisma.$disconnect();

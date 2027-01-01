@@ -4,6 +4,7 @@ import { afterAll, beforeAll, expect, test } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { PrismaClient } from '../../generated/prisma/client';
 import { enqueueScheduleChange } from '../../modules/notification/scheduleChangeOutbox';
+import { pruneNotificationHistory } from '../../modules/notification/retention';
 import {
   getIntegrationPgConnectionString,
   INTEGRATION_SCHEMA,
@@ -132,6 +133,47 @@ test('two workers claim each outbox row exactly once with skip locked', async ()
   expect(first.rows.length).toBeLessThanOrEqual(3);
   expect(second.rows.length).toBeLessThanOrEqual(3);
 });
+
+test('la retención respeta plazos, trabajos activos, bloqueos y lotes concurrentes', async () => {
+  const suffix = randomUUID();
+  const divisionId = await createDivisionFixture(suffix);
+  const { rows: [clock] } = await observer.query<{ now: Date }>('SELECT NOW() AS now');
+  const ago = (days: number) => new Date(clock.now.getTime() - days * 86400000);
+  const notice = (status: 'SENT' | 'CANCELLED' | 'DEAD' | 'PENDING' | 'PROCESSING', days: number) => ({
+    divisionId, audience: 'REGISTERED' as const, status, eventKey: randomUUID(),
+    providerIdempotencyKey: randomUUID(), updatedAt: ago(days), createdAt: ago(150),
+  });
+  const locked = notice('SENT', 36);
+  const kept = [notice('SENT', 29), notice('CANCELLED', 14), notice('DEAD', 89),
+    notice('PENDING', 120), notice('PROCESSING', 120), { ...notice('SENT', 100), lockedBy: 'other' }];
+  await prisma.notificationOutbox.createMany({ data: [
+    ...kept, locked, notice('CANCELLED', 16), notice('DEAD', 91),
+    ...Array.from({ length: 500 }, () => notice('SENT', 31)),
+  ] });
+  const tag = (status: 'SYNCED' | 'DEAD' | 'PENDING' | 'PROCESSING', days: number) => ({
+    oneSignalId: suffix, tag: randomUUID(), desired: false, status, updatedAt: ago(days),
+  });
+  const keptTags = [tag('SYNCED', 29), tag('DEAD', 89), tag('PENDING', 120), tag('PROCESSING', 120)];
+  await prisma.oneSignalTagCleanupJob.createMany({ data: [...keptTags, tag('SYNCED', 31), tag('DEAD', 91)] });
+  const connection = await observer.connect();
+  try {
+    await connection.query('BEGIN');
+    await connection.query(`SELECT id FROM "${INTEGRATION_SCHEMA}".notification_outbox WHERE "eventKey" = $1 FOR UPDATE`, [locked.eventKey]);
+    const batches = await Promise.all([pruneNotificationHistory(), pruneNotificationHistory()]);
+    expect(batches.reduce((sum, batch) => sum + batch.processedCount, 0)).toBe(502);
+    expect(batches.every((batch) => batch.processedCount >= 250)).toBe(true);
+    expect((await pruneNotificationHistory()).processedCount).toBe(2);
+    expect((await pruneNotificationHistory()).processedCount).toBe(0);
+  } finally {
+    await connection.query('ROLLBACK');
+    connection.release();
+  }
+  expect((await pruneNotificationHistory()).processedCount).toBe(1);
+  const remaining = await prisma.notificationOutbox.findMany({ where: { divisionId } });
+  expect(remaining.map((row) => row.eventKey).sort()).toEqual(kept.map((row) => row.eventKey).sort());
+  const tags = await prisma.oneSignalTagCleanupJob.findMany({ where: { oneSignalId: suffix } });
+  expect(tags.map((row) => row.tag).sort()).toEqual(keptTags.map((row) => row.tag).sort());
+}, 30_000);
 
 test('schedule changes merge atomically and retain one provider idempotency key', async () => {
   const suffix = `schedule-merge-${Date.now()}`;

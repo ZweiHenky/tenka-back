@@ -8,6 +8,12 @@ Scheduled Google product changes have a dedicated `billing-change-followup` queu
 
 ## Railway
 
+`notification-retention` se ejecuta al arrancar, a medianoche UTC y durante mantenimiento.
+Cada lote elimina hasta 250 avisos y 250 sincronizaciones terminales mediante
+`FOR UPDATE SKIP LOCKED`. Un lote lleno solicita otro; mantenimiento se limita a diez.
+Consulta [los plazos de retención](../docs/NOTIFICATIONS.md). Para estimar el impacto sin
+escribir datos, revisa `retention` en `pnpm db:audit:dev` o `pnpm db:audit:preview` en staging.
+
 The API service runs `pnpm start` as before. Add a separate Railway Cron service using the same image and environment:
 
 ```text
