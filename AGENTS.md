@@ -15,6 +15,7 @@ Respeta los cambios locales. No instales dependencias sin autorización.
 | Integración con PostgreSQL aislado | `pnpm test:integration src/modules/jugador` |
 | Validar esquema y generar cliente | `pnpm db:validate` y `pnpm db:generate` |
 | Estado de migraciones de desarrollo | `pnpm db:status:dev` |
+| Auditoría de vínculos e índices (solo lectura) | `pnpm db:audit:dev` o `pnpm db:audit:preview` en Railway staging |
 
 Para otros scripts consulta `package.json`. No ejecutes seeds, mantenimiento, migraciones
 ni tareas de cobro como comprobación rutinaria.

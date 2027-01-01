@@ -6,6 +6,7 @@ import {
   APPROVED_BILLING_CATALOG_SHA256,
   APPROVED_BILLING_CATALOG_VERSION,
   SAFE_PRISMA_URL,
+  assertSchemaAuditTarget,
   databaseIdentity,
   resolveBillingCatalogPromotion,
   resolveDevelopmentScriptDatabase,
@@ -45,6 +46,20 @@ const previewEnv = {
   RAILWAY_PROJECT_ID: 'project-1',
   RAILWAY_SERVICE_ID: 'service-preview',
 }
+
+test('schema audit only accepts local development or Railway staging with matching URLs', () => {
+  assertSchemaAuditTarget(['development'], developmentEnv)
+  assertSchemaAuditTarget(['preview'], previewEnv)
+  assert.throws(() => assertSchemaAuditTarget(['production'], productionEnv))
+  assert.throws(() => assertSchemaAuditTarget(['preview'], productionEnv))
+  assert.throws(() => assertSchemaAuditTarget(['development', '--write'], developmentEnv))
+  assert.throws(() => assertSchemaAuditTarget(['development'], { ...developmentEnv, RAILWAY_PROJECT_ID: 'project' }))
+  assert.throws(() => assertSchemaAuditTarget(['preview'], { ...previewEnv, RAILWAY_ENVIRONMENT_NAME: 'production' }))
+  assert.throws(() => assertSchemaAuditTarget(['preview'], { ...previewEnv, DIRECT_DATABASE_URL: productionEnv.DIRECT_DATABASE_URL }))
+  for (const option of ['schema=other', 'search_path=other', 'options=other']) {
+    assert.throws(() => assertSchemaAuditTarget(['preview'], { ...previewEnv, DATABASE_URL: `${previewEnv.DATABASE_URL}?${option}` }))
+  }
+})
 
 function catalogOptions(action, target) {
   return [

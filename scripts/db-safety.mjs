@@ -258,6 +258,24 @@ function resolveTargetUrl(target, env) {
   )
 }
 
+export function assertSchemaAuditTarget(args, env = process.env) {
+  const [target] = args
+  if (args.length !== 1 || !['development', 'preview'].includes(target)) {
+    throw new Error('Schema audit only accepts development or preview')
+  }
+  const direct = resolveTargetUrl(target, env)
+  if (target === 'preview') assertRailwayPreview(env)
+  else if (env.RAILWAY_ENVIRONMENT_NAME || env.RAILWAY_PROJECT_ID || env.RAILWAY_SERVICE_ID) {
+    throw new Error('Development audit is local-only')
+  }
+  const key = target === 'development' ? 'DEV_DATABASE_URL' : 'DATABASE_URL'
+  assertNoSchemaOverride(key, env[key])
+  assertNoSchemaOverride('direct', direct)
+  for (const url of [env[key], direct]) {
+    if (new URL(url).searchParams.has('options')) throw new Error('Connection options are not allowed')
+  }
+}
+
 export function resolveDevelopmentScriptDatabase(env = process.env) {
   assertEnvironment(env, 'development')
   assertSameDatabase(

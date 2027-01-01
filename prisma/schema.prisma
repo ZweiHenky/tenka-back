@@ -388,7 +388,6 @@ model User {
   createdAt               DateTime @default(now())
   updatedAt               DateTime @updatedAt
 
-  jugadorId String?  @unique
   jugador   Jugador? @relation("UserJugador")
 
   accounts                  Account[]
@@ -1409,7 +1408,6 @@ model LigaCancha {
   divisionHorarios  DivisionCanchaHorario[]
 
   @@unique([ligaId, nombreNormalizado])
-  @@index([ligaId])
   @@map("ligas_canchas")
 }
 
@@ -1447,7 +1445,6 @@ model LigaArbitro {
   partidos PartidoArbitro[]
 
   @@unique([ligaId, nombre])
-  @@index([ligaId])
   @@map("ligas_arbitros")
 }
 
@@ -1864,7 +1861,6 @@ model PartidoRefereeAccess {
   partido   Partido @relation(fields: [partidoId], references: [id], onDelete: Cascade)
   createdBy User    @relation(fields: [createdById], references: [id])
 
-  @@index([partidoId])
   @@map("partidos_referee_access")
 }
 

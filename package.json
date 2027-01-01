@@ -39,6 +39,8 @@
     "test:db-safety": "node --test scripts/db-safety.test.mjs",
     "db:generate": "node scripts/prisma-command.mjs generate",
     "db:validate": "node scripts/prisma-command.mjs validate",
+    "db:audit:dev": "ts-node-dev --transpile-only --exit-child src/scripts/audit-player-schema.ts development",
+    "db:audit:preview": "ts-node-dev --transpile-only --exit-child src/scripts/audit-player-schema.ts preview",
     "db:status:dev": "node scripts/prisma-command.mjs status development",
     "db:migrate:dev": "node scripts/prisma-command.mjs migrate-dev development",
     "db:deploy:dev": "node scripts/prisma-command.mjs migrate-deploy development",
