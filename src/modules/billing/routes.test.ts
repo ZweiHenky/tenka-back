@@ -14,15 +14,10 @@ const mocks = vi.hoisted(() => ({
   operationalControl: vi.fn(),
   updateOperationalControl: vi.fn(),
   purchaseSelection: vi.fn(),
-  updatePurchaseSelection: vi.fn(),
   activeCheckout: vi.fn(),
-  startCheckout: vi.fn(),
   checkoutOutcome: vi.fn(),
   abandonCheckout: vi.fn(),
   sync: vi.fn(),
-  changePreview: vi.fn(),
-  confirmChangeOperation: vi.fn(),
-  confirmChangeOperationFinalStep: vi.fn(),
   abandonChangeOperation: vi.fn(),
   billingSyncLimiter: vi.fn((_req, _res, next) => next()),
   billingCheckoutOutcomeLimiter: vi.fn((_req, _res, next) => next()),
@@ -48,22 +43,23 @@ vi.mock('./controller', () => ({
     operationalControl: mocks.operationalControl,
     updateOperationalControl: mocks.updateOperationalControl,
     purchaseSelection: mocks.purchaseSelection,
-    updatePurchaseSelection: mocks.updatePurchaseSelection,
     activeCheckout: mocks.activeCheckout,
-    startCheckout: mocks.startCheckout,
     checkoutOutcome: mocks.checkoutOutcome,
     abandonCheckout: mocks.abandonCheckout,
     sync: mocks.sync,
-    changePreview: mocks.changePreview,
-    confirmChangeOperation: mocks.confirmChangeOperation,
-    confirmChangeOperationFinalStep: mocks.confirmChangeOperationFinalStep,
     abandonChangeOperation: mocks.abandonChangeOperation,
   },
 }));
 
-import { billingRouter } from './routes';
+import { billingRouter, retiredCapacitySale } from './routes';
 
 describe('billing routes', () => {
+  it('rejects new capacity purchases with a permanent error for older clients', () => {
+    expect(retiredCapacitySale).toThrow(expect.objectContaining({
+      statusCode: 410, code: 'BILLING_CAPACITY_RETIRED',
+    }));
+  });
+
   it('protects the router and mounts the state endpoint', () => {
     const authLayer = (billingRouter as any).stack.find((entry: any) => !entry.route);
     const stateLayer = (billingRouter as any).stack.find((entry: any) =>
@@ -187,7 +183,7 @@ describe('billing routes', () => {
     ]);
     expect(updatePurchaseSelectionLayer.route.stack.map((entry: any) => entry.handle)).toEqual([
       mocks.requireLeagueRole,
-      mocks.updatePurchaseSelection,
+      retiredCapacitySale,
     ]);
     expect(activeCheckoutLayer.route.stack.map((entry: any) => entry.handle)).toEqual([
       mocks.requireLeagueRole,
@@ -196,7 +192,7 @@ describe('billing routes', () => {
     expect(startCheckoutLayer.route.stack.map((entry: any) => entry.handle)).toEqual([
       mocks.requireLeagueRole,
       mocks.billingSyncLimiter,
-      mocks.startCheckout,
+      retiredCapacitySale,
     ]);
     expect(outcomeLayer.route.stack.map((entry: any) => entry.handle)).toEqual([
       mocks.requireLeagueRole,
@@ -217,7 +213,7 @@ describe('billing routes', () => {
     expect(changePreviewLayer.route.stack.map((entry: any) => entry.handle)).toEqual([
       mocks.requireLeagueRole,
       mocks.billingSyncLimiter,
-      mocks.changePreview,
+      retiredCapacitySale,
     ]);
     expect(abandonChangeLayer.route.stack.map((entry: any) => entry.handle)).toEqual([
       mocks.requireLeagueRole,
@@ -229,13 +225,13 @@ describe('billing routes', () => {
       mocks.requireLeagueRole,
       mocks.billingSyncLimiter,
       mocks.destructiveOperationLimiter,
-      mocks.confirmChangeOperation,
+      retiredCapacitySale,
     ]);
     expect(confirmFinalChangeLayer.route.stack.map((entry: any) => entry.handle)).toEqual([
       mocks.requireLeagueRole,
       mocks.billingSyncLimiter,
       mocks.destructiveOperationLimiter,
-      mocks.confirmChangeOperationFinalStep,
+      retiredCapacitySale,
     ]);
   });
 });

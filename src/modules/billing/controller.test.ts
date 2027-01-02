@@ -7,15 +7,10 @@ const mocks = vi.hoisted(() => ({
   getAdminBillingOperationalControl: vi.fn(),
   setAdminBillingOperationalControl: vi.fn(),
   getBillingPurchaseSelection: vi.fn(),
-  putBillingPurchaseSelection: vi.fn(),
   getActiveBillingCheckout: vi.fn(),
   abandonPreviewBillingCheckout: vi.fn(),
   reportBillingCheckoutOutcome: vi.fn(),
-  startBillingCheckout: vi.fn(),
   syncBillingCheckout: vi.fn(),
-  previewBillingChange: vi.fn(),
-  confirmBillingChange: vi.fn(),
-  confirmBillingChangeFinalStep: vi.fn(),
   abandonBillingChangeOperation: vi.fn(),
 }));
 
@@ -30,19 +25,14 @@ vi.mock('./operationalControlService', () => ({
 }));
 vi.mock('./purchaseSelectionService', () => ({
   getBillingPurchaseSelection: mocks.getBillingPurchaseSelection,
-  putBillingPurchaseSelection: mocks.putBillingPurchaseSelection,
 }));
 vi.mock('./checkoutService', () => ({
   getActiveBillingCheckout: mocks.getActiveBillingCheckout,
   abandonPreviewBillingCheckout: mocks.abandonPreviewBillingCheckout,
   reportBillingCheckoutOutcome: mocks.reportBillingCheckoutOutcome,
-  startBillingCheckout: mocks.startBillingCheckout,
   syncBillingCheckout: mocks.syncBillingCheckout,
 }));
 vi.mock('./changePreviewService', () => ({
-  previewBillingChange: mocks.previewBillingChange,
-  confirmBillingChange: mocks.confirmBillingChange,
-  confirmBillingChangeFinalStep: mocks.confirmBillingChangeFinalStep,
   abandonBillingChangeOperation: mocks.abandonBillingChangeOperation,
 }));
 
@@ -189,52 +179,10 @@ describe('billingController purchase selection', () => {
     expect(mocks.getBillingPurchaseSelection).toHaveBeenCalledWith('session-user');
     expect(res.json).toHaveBeenCalledWith({ success: true, data: null });
   });
-
-  it('validates and writes a draft for the authenticated identity', async () => {
-    const selection = { id: 'selection-1', version: 1 };
-    mocks.putBillingPurchaseSelection.mockResolvedValue(selection);
-    const req = {
-      user: { id: 'session-user' }, requestId: 'request-1',
-      body: {
-        logicalProductId: 'tenka_capacity_3', billingInterval: 'MONTHLY',
-        divisionIds: ['division-1'], expectedVersion: 0,
-      },
-    } as any;
-    const res = { status: vi.fn().mockReturnThis(), json: vi.fn() } as any;
-    const next = vi.fn();
-
-    await billingController.updatePurchaseSelection(req, res, next);
-
-    expect(mocks.putBillingPurchaseSelection).toHaveBeenCalledWith({
-      selection: req.body,
-      actor: { userId: 'session-user', requestId: 'request-1' },
-    });
-    expect(res.json).toHaveBeenCalledWith({ success: true, data: selection });
-  });
 });
 
 describe('billingController change operations', () => {
   beforeEach(() => vi.clearAllMocks());
-
-  it('previews a normalized target without creating commercial intent', async () => {
-    const preview = { eligible: true, timing: 'TWO_STEP' };
-    mocks.previewBillingChange.mockResolvedValue(preview);
-    const req = {
-      user: { id: 'user-1' }, requestId: 'request-1',
-      body: { logicalProductId: ' tenka_capacity_6 ', billingInterval: 'ANNUAL' },
-    } as any;
-    const res = { status: vi.fn().mockReturnThis(), json: vi.fn() } as any;
-    const next = vi.fn();
-
-    await billingController.changePreview(req, res, next);
-
-    expect(mocks.previewBillingChange).toHaveBeenCalledWith({
-      change: { logicalProductId: 'tenka_capacity_6', billingInterval: 'ANNUAL' },
-      actor: { userId: 'user-1', requestId: 'request-1' },
-    });
-    expect(res.json).toHaveBeenCalledWith({ success: true, data: preview });
-    expect(next).not.toHaveBeenCalled();
-  });
 
   it('abandons a normalized operation with user and idempotency context', async () => {
     const operation = { id: 'operation-1', status: 'ABANDONED', version: 6 };
@@ -254,32 +202,6 @@ describe('billingController change operations', () => {
       actor: { userId: 'user-1', requestId: 'request-2' },
     });
     expect(res.json).toHaveBeenCalledWith({ success: true, data: operation });
-    expect(next).not.toHaveBeenCalled();
-  });
-
-  it('confirms the first and final steps with validated concurrency inputs', async () => {
-    const result = { operation: { id: 'operation-1' }, attempt: { id: 'attempt-1' } };
-    mocks.confirmBillingChange.mockResolvedValue(result);
-    mocks.confirmBillingChangeFinalStep.mockResolvedValue(result);
-    const res = { status: vi.fn().mockReturnThis(), json: vi.fn() } as any;
-    const next = vi.fn();
-    await billingController.confirmChangeOperation({
-      user: { id: 'user-1' }, requestId: 'request-3', params: {},
-      body: { targetVariantId: 'target-1', expectedSourceVariantId: 'source-1', previewFingerprint: 'a'.repeat(64) },
-      get: vi.fn().mockReturnValue('change-confirm-1'),
-    } as any, res, next);
-    expect(mocks.confirmBillingChange).toHaveBeenCalledWith({
-      confirm: { targetVariantId: 'target-1', expectedSourceVariantId: 'source-1', previewFingerprint: 'a'.repeat(64) },
-      idempotencyKey: 'change-confirm-1', actor: { userId: 'user-1', requestId: 'request-3' },
-    });
-    await billingController.confirmChangeOperationFinalStep({
-      user: { id: 'user-1' }, requestId: 'request-4', params: { operationId: ' operation-1 ' },
-      body: { expectedVersion: 4 }, get: vi.fn().mockReturnValue('change-final-1'),
-    } as any, res, next);
-    expect(mocks.confirmBillingChangeFinalStep).toHaveBeenCalledWith({
-      operation: { operationId: 'operation-1' }, confirm: { expectedVersion: 4 },
-      idempotencyKey: 'change-final-1', actor: { userId: 'user-1', requestId: 'request-4' },
-    });
     expect(next).not.toHaveBeenCalled();
   });
 });

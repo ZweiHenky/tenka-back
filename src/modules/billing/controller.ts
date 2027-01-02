@@ -24,35 +24,26 @@ import {
   getAdminBillingOperationalControl,
   setAdminBillingOperationalControl,
 } from './operationalControlService';
-import { billingPurchaseSelectionBodySchema } from './purchaseSelectionValidator';
-import { getBillingPurchaseSelection, putBillingPurchaseSelection } from './purchaseSelectionService';
+import { getBillingPurchaseSelection } from './purchaseSelectionService';
 import {
   billingCheckoutAttemptParamsSchema,
   billingCheckoutAbandonBodySchema,
   billingCheckoutIdempotencyKeySchema,
   billingCheckoutOutcomeBodySchema,
-  billingCheckoutStartBodySchema,
   billingSyncBodySchema,
 } from './checkoutValidator';
 import {
   getActiveBillingCheckout,
   abandonPreviewBillingCheckout,
   reportBillingCheckoutOutcome,
-  startBillingCheckout,
   syncBillingCheckout,
 } from './checkoutService';
 import {
   billingChangeIdempotencyKeySchema,
-  billingChangeConfirmBodySchema,
-  billingChangeFinalStepConfirmBodySchema,
   billingChangeOperationParamsSchema,
-  billingChangePreviewBodySchema,
 } from './changePreviewValidator';
 import {
   abandonBillingChangeOperation,
-  confirmBillingChange,
-  confirmBillingChangeFinalStep,
-  previewBillingChange,
 } from './changePreviewService';
 function validated<T>(result: { success: true; data: T } | { success: false; error: ZodError }): T {
   if (!result.success) throw new ValidationError(firstIssueMessage(result.error));
@@ -117,34 +108,9 @@ export const billingController = {
     }
   },
 
-  async updatePurchaseSelection(req: Request, res: Response, next: NextFunction) {
-    try {
-      const selection = validated(billingPurchaseSelectionBodySchema.safeParse(req.body));
-      ok(res, await putBillingPurchaseSelection({
-        selection,
-        actor: { userId: req.user!.id, requestId: req.requestId },
-      }));
-    } catch (error) {
-      next(error);
-    }
-  },
-
   async activeCheckout(req: Request, res: Response, next: NextFunction) {
     try {
       ok(res, await getActiveBillingCheckout(req.user!.id));
-    } catch (error) {
-      next(error);
-    }
-  },
-
-  async startCheckout(req: Request, res: Response, next: NextFunction) {
-    try {
-      const checkout = validated(billingCheckoutStartBodySchema.safeParse(req.body));
-      const idempotencyKey = validated(billingCheckoutIdempotencyKeySchema.safeParse(req.get('Idempotency-Key')));
-      ok(res, await startBillingCheckout({
-        checkout, idempotencyKey,
-        actor: { userId: req.user!.id, requestId: req.requestId },
-      }));
     } catch (error) {
       next(error);
     }
@@ -189,45 +155,6 @@ export const billingController = {
         checkoutAttemptId: input.checkoutAttemptId,
       });
       res.status(data.status === 'PENDING' ? 202 : 200).json({ success: true, data });
-    } catch (error) {
-      next(error);
-    }
-  },
-
-  async changePreview(req: Request, res: Response, next: NextFunction) {
-    try {
-      const change = validated(billingChangePreviewBodySchema.safeParse(req.body));
-      ok(res, await previewBillingChange({
-        change,
-        actor: { userId: req.user!.id, requestId: req.requestId },
-      }));
-    } catch (error) {
-      next(error);
-    }
-  },
-
-  async confirmChangeOperation(req: Request, res: Response, next: NextFunction) {
-    try {
-      const confirm = validated(billingChangeConfirmBodySchema.safeParse(req.body));
-      const idempotencyKey = validated(billingChangeIdempotencyKeySchema.safeParse(req.get('Idempotency-Key')));
-      ok(res, await confirmBillingChange({
-        confirm, idempotencyKey,
-        actor: { userId: req.user!.id, requestId: req.requestId },
-      }));
-    } catch (error) {
-      next(error);
-    }
-  },
-
-  async confirmChangeOperationFinalStep(req: Request, res: Response, next: NextFunction) {
-    try {
-      const operation = validated(billingChangeOperationParamsSchema.safeParse(req.params));
-      const confirm = validated(billingChangeFinalStepConfirmBodySchema.safeParse(req.body));
-      const idempotencyKey = validated(billingChangeIdempotencyKeySchema.safeParse(req.get('Idempotency-Key')));
-      ok(res, await confirmBillingChangeFinalStep({
-        operation, confirm, idempotencyKey,
-        actor: { userId: req.user!.id, requestId: req.requestId },
-      }));
     } catch (error) {
       next(error);
     }
