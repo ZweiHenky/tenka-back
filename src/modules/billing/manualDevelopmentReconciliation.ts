@@ -6,8 +6,6 @@ import { getActiveBillingCatalog } from './catalog';
 import { assertCanonicalBillingIdentity } from './canonicalIdentity';
 import { schedulePeriodicReconciliationCandidate } from './periodicReconciliationWorker';
 import { persistNormalizedGoogleLedger } from './providerLedger';
-import { persistLedgerAndMaterializeStoreAccess } from './effectiveAccessMaterializer';
-import { observePaidAccessShadow } from './paidAccessShadow';
 import {
   type BillingReconciliationResult,
   reconcileRevenueCatGoogleLedger,
@@ -33,10 +31,7 @@ export async function reconcileRevenueCatSandboxForDevelopment(
     appEnvironment: 'local',
     getCatalog: (environment) => getActiveBillingCatalog(environment, client),
     getCustomer: dependencies.getCustomer ?? getRevenueCatSandboxCustomerForDevelopment,
-    persistLedger: (accountId, normalized) => env.BILLING_EFFECTIVE_ACCESS_MATERIALIZATION_ENABLED
-      ? persistLedgerAndMaterializeStoreAccess(accountId, normalized, client)
-      : persistNormalizedGoogleLedger(accountId, normalized, client),
-    observePaidAccess: (accountId) => observePaidAccessShadow(accountId, client),
+    persistLedger: (accountId, normalized) => persistNormalizedGoogleLedger(accountId, normalized, client),
   });
   if (result.subscriptionsObserved > 0 || result.subscriptionsPersisted > 0) {
     const schedule = dependencies.schedule ?? schedulePeriodicReconciliationCandidate;

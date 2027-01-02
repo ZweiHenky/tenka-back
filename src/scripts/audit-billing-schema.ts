@@ -42,6 +42,8 @@ async function audit() {
       };
       const queries = tables.map(({ name, dates, dimensions }) => {
         const fields = dimensions.map(key => Prisma.sql`${column(key)}::text AS ${column(key)}`);
+        if (name === 'billing_checkout_attempts') fields.push(Prisma.sql`"terminalAt" IS NULL AS pending`);
+        if (name === 'billing_change_operations') fields.push(Prisma.sql`"nextReconciliationAt" IS NOT NULL AS scheduled`);
         if (name === 'billing_ad_free_attempts') fields.push(Prisma.sql`"terminalAt" IS NULL AS pending`);
         if (name === 'billing_ad_free_coverage') fields.push(Prisma.sql`coalesce("activeUntil" > now(), false) AND "blockedReason" IS NULL AS current`);
         const groups = fields.length ? Prisma.sql`GROUP BY ${Prisma.join(fields.map((_, i) => Prisma.raw(String(i+1))))}` : Prisma.empty;
@@ -51,7 +53,18 @@ async function audit() {
           FROM (SELECT ${Prisma.join(fields)} FROM public.${column(name)} ${groups} HAVING count(*) > 0) s`;
       });
       const activity = await tx.$queryRaw(Prisma.join(queries, ' UNION ALL '));
-      return { meta, tables, activity };
+      const archive = tables.some(t => t.name === 'billing_capacity_archive')
+        ? await tx.$queryRaw`SELECT "sourceTable", count(*)::int AS rows
+          FROM public.billing_capacity_archive GROUP BY 1 ORDER BY 1`
+        : null;
+      const [capacity] = await tx.$queryRaw<object[]>`
+        SELECT
+          (SELECT count(*)::int FROM public.billing_periods WHERE LEAST("effectiveEnd","endedEarlyAt") > now()) AS unexpired,
+          (SELECT count(*)::int FROM public.billing_local_graces WHERE status = 'ACTIVE') AS grace,
+          (SELECT count(*)::int FROM public.free_management_grants WHERE "convertedToAssignmentId" IS NOT NULL) AS conversions,
+          (SELECT count(*)::int FROM public.billing_provider_subscriptions
+            WHERE "storeEnvironment" <> 'SANDBOX' OR "providerStatus" NOT IN ('EXPIRED','REVOKED')) AS unresolved`;
+      return { meta, tables, activity, capacity, archive };
     }, { isolationLevel: 'RepeatableRead', timeout: 20000 });
   } finally {
     await prisma.$disconnect();

@@ -34,47 +34,6 @@ export interface StoreSubscriptionManagementDto {
   willRenew: boolean | null;
 }
 
-export type BillingChangeDirectionName = 'UPGRADE' | 'DOWNGRADE' | 'SAME';
-export type BillingChangeTimingName = 'IMMEDIATE' | 'DEFERRED' | 'TWO_STEP';
-export type BillingChangeOperationStatusName =
-  | 'DRAFT'
-  | 'FIRST_PURCHASE_PENDING'
-  | 'FIRST_VERIFICATION_PENDING'
-  | 'FIRST_VERIFIED'
-  | 'SECOND_STEP_PENDING'
-  | 'SCHEDULED'
-  | 'COMPLETED'
-  | 'CANCELED'
-  | 'ABANDONED';
-
-export interface BillingChangeVariantDto {
-  variantId: string;
-  logicalProductId: string;
-  billingInterval: BillingIntervalName;
-  capacity: number;
-  storeProductId: string;
-}
-
-export interface BillingActiveChangeOperationDto {
-  scheduledAt?: Date | null;
-  id: string;
-  status: BillingChangeOperationStatusName;
-  version: number;
-  lastErrorCode: string | null;
-  current: BillingChangeVariantDto;
-  target: BillingChangeVariantDto;
-  firstStep: BillingChangeVariantDto;
-  direction: 'UPGRADE' | 'DOWNGRADE';
-  timing: 'TWO_STEP' | 'IMMEDIATE' | 'DEFERRED';
-  requiresRenewalSelection: false;
-  activeAttempt: {
-    id: string;
-    status: string;
-    purpose: 'PRODUCT_CHANGE_FIRST_STEP' | 'PRODUCT_CHANGE_FINAL_STEP';
-    version: number;
-  } | null;
-}
-
 export interface BillingStateDto {
   role: UserRole;
   effectiveAccess: EffectiveBillingAccess;
@@ -89,8 +48,8 @@ export interface BillingStateDto {
   freeManagementGrant: FreeManagementGrantSummary | null;
   purchasesEnabled: boolean;
   subscriptionManagement: StoreSubscriptionManagementDto | null;
-  nextAction?: 'PURCHASE_FIRST_STEP' | 'WAIT_FOR_FIRST_VERIFICATION' | 'SCHEDULE_PERIOD_CHANGE' | 'WAIT_FOR_SCHEDULE_VERIFICATION' | 'WAIT_FOR_SCHEDULED_EFFECTIVE' | null;
-  activeChangeOperation?: BillingActiveChangeOperationDto | null;
+  nextAction: null;
+  activeChangeOperation: null;
 }
 
 export type BillingStoreName = 'APPLE' | 'GOOGLE';
@@ -129,23 +88,4 @@ export interface BillingCatalogDto {
     products: BillingCatalogProductInput[];
   };
   purchasesEnabled: boolean;
-}
-
-export type BillingPurchaseSelectionStatusName = 'DRAFT' | 'LOCKED' | 'APPLIED' | 'SUPERSEDED';
-
-export interface BillingPurchaseSelectionDto {
-  id: string;
-  logicalProductId: string;
-  billingInterval: BillingIntervalName;
-  targetCapacity: number;
-  status: BillingPurchaseSelectionStatusName;
-  version: number;
-  lockedAt: Date | null;
-  items: Array<{
-    slotNumber: number;
-    divisionId: string;
-    fixedByFreeGrant: boolean;
-  }>;
-  createdAt: Date;
-  updatedAt: Date;
 }

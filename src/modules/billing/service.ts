@@ -1,13 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { env } from '../../config/env';
 import { prisma } from '../../config/database';
 import type { Prisma, PrismaClient } from '../../generated/prisma/client';
 import { AppError, NotFoundError, ValidationError } from '../../utils/errors';
 import type { AccountAccessPolicy, BillingStateDto } from './types';
-import { billingEnvironmentForApp, getActiveBillingCatalog } from './catalog';
-import { resolvePaidAccessShadowInTransaction } from './paidAccessShadow';
 import { resolveSubscriptionManagement } from './storeManagement';
-import { resolveBillingChangeOperationState } from './changeOperationState';
 import { resolveLeaguePlan, type LeaguePlanClient } from './leaguePlan';
 
 type BillingClient = Pick<Prisma.TransactionClient, 'user' | 'billingAccount'>;
@@ -67,8 +63,6 @@ export async function ensureInitialFreeManagementGrant(
   userId: string,
   divisionId: string,
 ): Promise<'INITIAL_FREE' | 'PAID_EXPIRATION' | null> {
-  // Division creation already holds the account quota lock. Only bootstrap when that lock used
-  // the owner namespace because no billing account existed yet.
   const existingAccount = await tx.billingAccount.findUnique({ where: { userId }, select: { id: true } });
   const account = existingAccount ?? await ensureBillingAccount(tx, userId);
   const existing = await tx.freeManagementGrant.findFirst({
@@ -94,8 +88,6 @@ export async function ensureInitialFreeManagementGrant(
   let source: 'INITIAL_FREE' | 'PAID_EXPIRATION' = 'INITIAL_FREE';
   let grantedAt: Date | undefined;
   if (latestPaidPeriod) {
-    const paid = await resolvePaidAccessShadowInTransaction(account.id, tx);
-    if (paid.state !== 'NONE') return null;
     const [{ now }] = await tx.$queryRaw<Array<{ now: Date }>>`SELECT NOW() AS now`;
     const accessEndedAt = latestPaidPeriod.endedEarlyAt ?? latestPaidPeriod.effectiveEnd;
     if (!latestPaidPeriod.enforcedAt || latestPaidPeriod.enforcedAt > now
@@ -223,38 +215,9 @@ export async function resolveAccountAccessPolicy(
     },
   });
 
-  if (account && env.BILLING_RESOURCE_ACCESS_ENFORCEMENT_ENABLED) {
-    if (account.freeGrants.length > 1) {
-      throw new AppError(409, 'La cuenta tiene grants gratuitos activos contradictorios', 'BILLING_EVIDENCE_INVALID');
-    }
-    const paid = await resolvePaidAccessShadowInTransaction(
-      account.id,
-      client as unknown as Prisma.TransactionClient,
-    );
-    if (paid.state === 'BLOCKED') {
-      throw new AppError(409, 'La evidencia de billing no permite resolver el acceso', 'BILLING_EVIDENCE_INVALID');
-    }
-    if (paid.state === 'PAID' || paid.state === 'LOCAL_GRACE') {
-      if (account.freeGrants.length > 0) {
-        throw new AppError(409, 'El acceso pagado contradice un grant gratuito activo', 'BILLING_EVIDENCE_INVALID');
-      }
-      return {
-        role: user.rol,
-        accessKind: 'PAID',
-        effectiveAccess: paid.state,
-        billingAccountId: account.id,
-        effectiveCapacity: paid.capacity,
-        ownedTeamLimit: 40,
-        ownedLeagueLimit: paid.capacity,
-        ownedDivisionLimit: paid.capacity,
-        activeDivisionLimit: paid.capacity,
-        canConsumePaidSlot: paid.state === 'PAID' && paid.assignments.length < paid.capacity,
-        freeDivisionId: null,
-        freeManagementGrant: null,
-      };
-    }
+  if (account && account.freeGrants.length > 1) {
+    throw new AppError(409, 'La cuenta tiene concesiones gratuitas contradictorias', 'BILLING_EVIDENCE_INVALID');
   }
-
   const grant = account?.freeGrants[0];
   return {
     role: user.rol,
@@ -281,22 +244,10 @@ export async function resolveAccountAccessPolicy(
 export async function getBillingState(userId: string, client: BillingClient = prisma): Promise<BillingStateDto> {
   const policy = await resolveAccountAccessPolicy(userId, client);
   const plan = await resolveLeaguePlan(userId, client as LeaguePlanClient, policy.role);
-  let purchasesEnabled = false;
-  if ('billingCatalogRelease' in client && 'billingOperationalControl' in client) {
-    try {
-      purchasesEnabled = (await getActiveBillingCatalog(
-        billingEnvironmentForApp(),
-        client as PrismaClient,
-      )).purchasesEnabled;
-    } catch {
-      purchasesEnabled = false;
-    }
-  }
   const subscriptionManagement = await resolveSubscriptionManagement(policy.billingAccountId, client);
-  const changeOperationState = await resolveBillingChangeOperationState(policy.billingAccountId, client);
   return {
     role: policy.role,
-    effectiveAccess: policy.effectiveAccess,
+    effectiveAccess: policy.role === 'LIGA' && plan.code === 'PLAN_1' ? 'PAID' : policy.effectiveAccess,
     billingAccountId: policy.billingAccountId,
     revenueCatAppUserId: policy.billingAccountId,
     effectiveCapacity: plan.limits.divisions ?? 0,
@@ -306,10 +257,10 @@ export async function getBillingState(userId: string, client: BillingClient = pr
       divisions: plan.limits.divisions,
     },
     freeManagementGrant: policy.freeManagementGrant,
-    purchasesEnabled,
+    purchasesEnabled: false,
     subscriptionManagement,
-    nextAction: changeOperationState.nextAction,
-    activeChangeOperation: changeOperationState.activeChangeOperation,
+    nextAction: null,
+    activeChangeOperation: null,
   };
 }
 

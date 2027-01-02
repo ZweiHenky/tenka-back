@@ -1,7 +1,6 @@
 export type BackgroundJob = 'media-deletion' | 'media-intents' | 'tag-cleanup' | 'notification-outbox'
   | 'notification-retention'
-  | 'billing-webhook' | 'billing-webhook-retention' | 'billing-reconciliation' | 'billing-checkout'
-  | 'billing-grace-expiry' | 'billing-change-followup';
+  | 'billing-webhook' | 'billing-webhook-retention' | 'billing-reconciliation';
 
 type Signal = (dueAt?: Date) => void;
 

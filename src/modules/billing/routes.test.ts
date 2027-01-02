@@ -13,12 +13,6 @@ const mocks = vi.hoisted(() => ({
   replayWebhookEvent: vi.fn(),
   operationalControl: vi.fn(),
   updateOperationalControl: vi.fn(),
-  purchaseSelection: vi.fn(),
-  activeCheckout: vi.fn(),
-  checkoutOutcome: vi.fn(),
-  abandonCheckout: vi.fn(),
-  sync: vi.fn(),
-  abandonChangeOperation: vi.fn(),
   billingSyncLimiter: vi.fn((_req, _res, next) => next()),
   billingCheckoutOutcomeLimiter: vi.fn((_req, _res, next) => next()),
 }));
@@ -42,12 +36,6 @@ vi.mock('./controller', () => ({
     replayWebhookEvent: mocks.replayWebhookEvent,
     operationalControl: mocks.operationalControl,
     updateOperationalControl: mocks.updateOperationalControl,
-    purchaseSelection: mocks.purchaseSelection,
-    activeCheckout: mocks.activeCheckout,
-    checkoutOutcome: mocks.checkoutOutcome,
-    abandonCheckout: mocks.abandonCheckout,
-    sync: mocks.sync,
-    abandonChangeOperation: mocks.abandonChangeOperation,
   },
 }));
 
@@ -179,7 +167,7 @@ describe('billing routes', () => {
     expect(approveMigrationReviewLayer).toBeUndefined();
     expect(purchaseSelectionLayer.route.stack.map((entry: any) => entry.handle)).toEqual([
       mocks.requireLeagueRole,
-      mocks.purchaseSelection,
+      retiredCapacitySale,
     ]);
     expect(updatePurchaseSelectionLayer.route.stack.map((entry: any) => entry.handle)).toEqual([
       mocks.requireLeagueRole,
@@ -187,7 +175,7 @@ describe('billing routes', () => {
     ]);
     expect(activeCheckoutLayer.route.stack.map((entry: any) => entry.handle)).toEqual([
       mocks.requireLeagueRole,
-      mocks.activeCheckout,
+      retiredCapacitySale,
     ]);
     expect(startCheckoutLayer.route.stack.map((entry: any) => entry.handle)).toEqual([
       mocks.requireLeagueRole,
@@ -197,18 +185,18 @@ describe('billing routes', () => {
     expect(outcomeLayer.route.stack.map((entry: any) => entry.handle)).toEqual([
       mocks.requireLeagueRole,
       mocks.billingCheckoutOutcomeLimiter,
-      mocks.checkoutOutcome,
+      retiredCapacitySale,
     ]);
     expect(abandonLayer.route.stack.map((entry: any) => entry.handle)).toEqual([
       mocks.requireLeagueRole,
       mocks.billingSyncLimiter,
       mocks.destructiveOperationLimiter,
-      mocks.abandonCheckout,
+      retiredCapacitySale,
     ]);
     expect(syncLayer.route.stack.map((entry: any) => entry.handle)).toEqual([
       mocks.requireLeagueRole,
       mocks.billingSyncLimiter,
-      mocks.sync,
+      retiredCapacitySale,
     ]);
     expect(changePreviewLayer.route.stack.map((entry: any) => entry.handle)).toEqual([
       mocks.requireLeagueRole,
@@ -219,7 +207,7 @@ describe('billing routes', () => {
       mocks.requireLeagueRole,
       mocks.billingSyncLimiter,
       mocks.destructiveOperationLimiter,
-      mocks.abandonChangeOperation,
+      retiredCapacitySale,
     ]);
     expect(confirmChangeLayer.route.stack.map((entry: any) => entry.handle)).toEqual([
       mocks.requireLeagueRole,

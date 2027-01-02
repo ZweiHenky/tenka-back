@@ -1,11 +1,9 @@
 import { createHash } from 'node:crypto';
 import { env } from '../../config/env';
 import { prisma } from '../../config/database';
-import { logger } from '../../config/logger';
 import { Prisma, type BillingEnvironment, type BillingOperationalMode, type PrismaClient } from '../../generated/prisma/client';
 import { AppError, ConflictError } from '../../utils/errors';
 import { configureRawQuerySchema } from '../../utils/rawDatabaseSchema';
-import { CAPACITY_BILLING_ENABLED } from '../../utils/managementLimits';
 import { assertDevelopmentScriptContext } from '../../utils/developmentDatabase';
 import type { BillingOperationalControlInput } from './operationalControlValidator';
 
@@ -218,36 +216,6 @@ export async function setAdminBillingOperationalControl(input: {
     }
   }
   throw new ConflictError('El control operacional cambió durante la actualización');
-}
-
-export async function resolvePurchasesEnabled(
-  environment: BillingEnvironment,
-  catalogAvailable: boolean,
-  client: Pick<PrismaClient, 'billingOperationalControl'> = prisma,
-): Promise<boolean> {
-  // The capacity catalog is historical. The ad-free catalog has not launched yet.
-  if (!CAPACITY_BILLING_ENABLED) return false;
-  if (!env.BILLING_PURCHASES_ENABLED
-    || !env.BILLING_REVENUECAT_ENABLED
-    || !env.BILLING_EFFECTIVE_ACCESS_MATERIALIZATION_ENABLED
-    || !env.BILLING_RESOURCE_ACCESS_SHADOW_ENABLED
-    || (env.APP_ENV !== 'local' && !env.BILLING_RESOURCE_ACCESS_ENFORCEMENT_ENABLED)
-    || !catalogAvailable) return false;
-  try {
-    const control = await client.billingOperationalControl.findUnique({
-      where: { environment },
-      select: { mode: true },
-    });
-    return control?.mode === 'ENABLED';
-  } catch (cause) {
-    logger.warn({
-      event: 'billing.purchase_availability_failed_closed',
-      environment,
-      causeType: cause instanceof Error ? cause.name : typeof cause,
-      causeCode: typeof cause === 'object' && cause !== null && 'code' in cause ? String(cause.code) : undefined,
-    }, 'Billing purchase availability failed closed');
-    return false;
-  }
 }
 
 export const operationalControlInternals = { fingerprint, metadata };

@@ -6,12 +6,6 @@ const mocks = vi.hoisted(() => ({
   getActiveBillingCatalog: vi.fn(),
   getAdminBillingOperationalControl: vi.fn(),
   setAdminBillingOperationalControl: vi.fn(),
-  getBillingPurchaseSelection: vi.fn(),
-  getActiveBillingCheckout: vi.fn(),
-  abandonPreviewBillingCheckout: vi.fn(),
-  reportBillingCheckoutOutcome: vi.fn(),
-  syncBillingCheckout: vi.fn(),
-  abandonBillingChangeOperation: vi.fn(),
 }));
 
 vi.mock('./service', () => ({
@@ -22,18 +16,6 @@ vi.mock('./catalog', () => ({ getActiveBillingCatalog: mocks.getActiveBillingCat
 vi.mock('./operationalControlService', () => ({
   getAdminBillingOperationalControl: mocks.getAdminBillingOperationalControl,
   setAdminBillingOperationalControl: mocks.setAdminBillingOperationalControl,
-}));
-vi.mock('./purchaseSelectionService', () => ({
-  getBillingPurchaseSelection: mocks.getBillingPurchaseSelection,
-}));
-vi.mock('./checkoutService', () => ({
-  getActiveBillingCheckout: mocks.getActiveBillingCheckout,
-  abandonPreviewBillingCheckout: mocks.abandonPreviewBillingCheckout,
-  reportBillingCheckoutOutcome: mocks.reportBillingCheckoutOutcome,
-  syncBillingCheckout: mocks.syncBillingCheckout,
-}));
-vi.mock('./changePreviewService', () => ({
-  abandonBillingChangeOperation: mocks.abandonBillingChangeOperation,
 }));
 
 import { billingController } from './controller';
@@ -162,84 +144,5 @@ describe('billingController operational control', () => {
       actor: { userId: 'admin-1', requestId: 'request-1' },
     });
     expect(res.json).toHaveBeenCalledWith({ success: true, data: control });
-  });
-});
-
-describe('billingController purchase selection', () => {
-  beforeEach(() => vi.clearAllMocks());
-
-  it('reads selection only for the authenticated identity', async () => {
-    mocks.getBillingPurchaseSelection.mockResolvedValue(null);
-    const req = { user: { id: 'session-user' }, query: { userId: 'other-user' } } as any;
-    const res = { status: vi.fn().mockReturnThis(), json: vi.fn() } as any;
-    const next = vi.fn();
-
-    await billingController.purchaseSelection(req, res, next);
-
-    expect(mocks.getBillingPurchaseSelection).toHaveBeenCalledWith('session-user');
-    expect(res.json).toHaveBeenCalledWith({ success: true, data: null });
-  });
-});
-
-describe('billingController change operations', () => {
-  beforeEach(() => vi.clearAllMocks());
-
-  it('abandons a normalized operation with user and idempotency context', async () => {
-    const operation = { id: 'operation-1', status: 'ABANDONED', version: 6 };
-    mocks.abandonBillingChangeOperation.mockResolvedValue(operation);
-    const req = {
-      user: { id: 'user-1' }, requestId: 'request-2', params: { operationId: ' operation-1 ' },
-      get: vi.fn().mockReturnValue('change-abandon-1'),
-    } as any;
-    const res = { status: vi.fn().mockReturnThis(), json: vi.fn() } as any;
-    const next = vi.fn();
-
-    await billingController.abandonChangeOperation(req, res, next);
-
-    expect(mocks.abandonBillingChangeOperation).toHaveBeenCalledWith({
-      operation: { operationId: 'operation-1' },
-      idempotencyKey: 'change-abandon-1',
-      actor: { userId: 'user-1', requestId: 'request-2' },
-    });
-    expect(res.json).toHaveBeenCalledWith({ success: true, data: operation });
-    expect(next).not.toHaveBeenCalled();
-  });
-});
-
-describe('billingController checkout abandonment', () => {
-  beforeEach(() => vi.clearAllMocks());
-
-  it('forwards a validated owner request and returns accepted while evidence is pending', async () => {
-    const result = { status: 'PENDING', reason: 'settlement_window', attempt: { id: 'attempt-1' } };
-    mocks.abandonPreviewBillingCheckout.mockResolvedValue(result);
-    const req = {
-      user: { id: 'league-1' }, requestId: 'request-1', params: { attemptId: ' attempt-1 ' },
-      body: { expectedVersion: 3 }, get: vi.fn().mockReturnValue('abandon-checkout-1'),
-    } as any;
-    const res = { status: vi.fn().mockReturnThis(), json: vi.fn() } as any;
-    const next = vi.fn();
-
-    await billingController.abandonCheckout(req, res, next);
-
-    expect(mocks.abandonPreviewBillingCheckout).toHaveBeenCalledWith({
-      attemptId: 'attempt-1', abandon: { expectedVersion: 3 }, idempotencyKey: 'abandon-checkout-1',
-      actor: { userId: 'league-1', requestId: 'request-1' },
-    });
-    expect(res.status).toHaveBeenCalledWith(202);
-    expect(res.json).toHaveBeenCalledWith({ success: true, data: result });
-  });
-
-  it('rejects an invalid version before calling the service', async () => {
-    const req = {
-      user: { id: 'league-1' }, requestId: 'request-1', params: { attemptId: 'attempt-1' },
-      body: { expectedVersion: 0 }, get: vi.fn().mockReturnValue('abandon-checkout-1'),
-    } as any;
-    const res = { status: vi.fn().mockReturnThis(), json: vi.fn() } as any;
-    const next = vi.fn();
-
-    await billingController.abandonCheckout(req, res, next);
-
-    expect(mocks.abandonPreviewBillingCheckout).not.toHaveBeenCalled();
-    expect(next).toHaveBeenCalledWith(expect.objectContaining({ statusCode: 422 }));
   });
 });

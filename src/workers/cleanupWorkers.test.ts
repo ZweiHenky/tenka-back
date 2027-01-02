@@ -22,9 +22,6 @@ describe('background billing jobs', () => {
     env.BILLING_PERIODIC_RECONCILIATION_ENABLED = false;
     expect(backgroundJobDefinitions().map(({ name }) => name))
        .not.toContain('billing-reconciliation');
-    expect(backgroundJobDefinitions().map(({ name }) => name)).not.toContain('billing-change-followup');
-    expect(backgroundJobDefinitions().map(({ name }) => name))
-      .toContain('billing-grace-expiry');
   });
 
   it('registers periodic reconciliation only behind its separate cost-control flag', () => {
@@ -32,9 +29,12 @@ describe('background billing jobs', () => {
     env.BILLING_PERIODIC_RECONCILIATION_ENABLED = false;
     expect(backgroundJobDefinitions().map(({ name }) => name))
       .not.toContain('billing-reconciliation');
-    expect(backgroundJobDefinitions().map(({ name }) => name)).toContain('billing-change-followup');
 
     env.BILLING_PERIODIC_RECONCILIATION_ENABLED = true;
+    const names = backgroundJobDefinitions().map(({ name }) => name);
+    for (const retired of ['billing-change-followup', 'billing-checkout', 'billing-grace-expiry']) {
+      expect(names).not.toContain(retired);
+    }
     const job = backgroundJobDefinitions().find(({ name }) => name === 'billing-reconciliation');
     expect(job).toMatchObject({ name: 'billing-reconciliation', maxMaintenanceBatches: 10 });
   });

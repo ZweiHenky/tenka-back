@@ -24,27 +24,6 @@ import {
   getAdminBillingOperationalControl,
   setAdminBillingOperationalControl,
 } from './operationalControlService';
-import { getBillingPurchaseSelection } from './purchaseSelectionService';
-import {
-  billingCheckoutAttemptParamsSchema,
-  billingCheckoutAbandonBodySchema,
-  billingCheckoutIdempotencyKeySchema,
-  billingCheckoutOutcomeBodySchema,
-  billingSyncBodySchema,
-} from './checkoutValidator';
-import {
-  getActiveBillingCheckout,
-  abandonPreviewBillingCheckout,
-  reportBillingCheckoutOutcome,
-  syncBillingCheckout,
-} from './checkoutService';
-import {
-  billingChangeIdempotencyKeySchema,
-  billingChangeOperationParamsSchema,
-} from './changePreviewValidator';
-import {
-  abandonBillingChangeOperation,
-} from './changePreviewService';
 function validated<T>(result: { success: true; data: T } | { success: false; error: ZodError }): T {
   if (!result.success) throw new ValidationError(firstIssueMessage(result.error));
   return result.data;
@@ -95,79 +74,6 @@ export const billingController = {
   async catalog(_req: Request, res: Response, next: NextFunction) {
     try {
       ok(res, await getActiveBillingCatalog());
-    } catch (error) {
-      next(error);
-    }
-  },
-
-  async purchaseSelection(req: Request, res: Response, next: NextFunction) {
-    try {
-      ok(res, await getBillingPurchaseSelection(req.user!.id));
-    } catch (error) {
-      next(error);
-    }
-  },
-
-  async activeCheckout(req: Request, res: Response, next: NextFunction) {
-    try {
-      ok(res, await getActiveBillingCheckout(req.user!.id));
-    } catch (error) {
-      next(error);
-    }
-  },
-
-  async checkoutOutcome(req: Request, res: Response, next: NextFunction) {
-    try {
-      const { attemptId } = validated(billingCheckoutAttemptParamsSchema.safeParse(req.params));
-      const outcome = validated(billingCheckoutOutcomeBodySchema.safeParse(req.body));
-      const idempotencyKey = validated(billingCheckoutIdempotencyKeySchema.safeParse(req.get('Idempotency-Key')));
-      const data = await reportBillingCheckoutOutcome({
-        attemptId, outcome, idempotencyKey,
-        actor: { userId: req.user!.id, requestId: req.requestId },
-      });
-      res.status(data.status === 'VERIFICATION_PENDING' || data.status === 'STORE_PENDING' ? 202 : 200)
-        .json({ success: true, data });
-    } catch (error) {
-      next(error);
-    }
-  },
-
-  async abandonCheckout(req: Request, res: Response, next: NextFunction) {
-    try {
-      const { attemptId } = validated(billingCheckoutAttemptParamsSchema.safeParse(req.params));
-      const abandon = validated(billingCheckoutAbandonBodySchema.safeParse(req.body));
-      const idempotencyKey = validated(billingCheckoutIdempotencyKeySchema.safeParse(req.get('Idempotency-Key')));
-      const data = await abandonPreviewBillingCheckout({
-        attemptId, abandon, idempotencyKey,
-        actor: { userId: req.user!.id, requestId: req.requestId },
-      });
-      res.status(data.status === 'PENDING' ? 202 : 200).json({ success: true, data });
-    } catch (error) {
-      next(error);
-    }
-  },
-
-  async sync(req: Request, res: Response, next: NextFunction) {
-    try {
-      const input = validated(billingSyncBodySchema.safeParse(req.body));
-      const data = await syncBillingCheckout({
-        userId: req.user!.id, requestId: req.requestId,
-        checkoutAttemptId: input.checkoutAttemptId,
-      });
-      res.status(data.status === 'PENDING' ? 202 : 200).json({ success: true, data });
-    } catch (error) {
-      next(error);
-    }
-  },
-
-  async abandonChangeOperation(req: Request, res: Response, next: NextFunction) {
-    try {
-      const operation = validated(billingChangeOperationParamsSchema.safeParse(req.params));
-      const idempotencyKey = validated(billingChangeIdempotencyKeySchema.safeParse(req.get('Idempotency-Key')));
-      ok(res, await abandonBillingChangeOperation({
-        operation, idempotencyKey,
-        actor: { userId: req.user!.id, requestId: req.requestId },
-      }));
     } catch (error) {
       next(error);
     }

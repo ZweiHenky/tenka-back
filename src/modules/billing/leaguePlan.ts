@@ -7,7 +7,7 @@ import { acquireAccountQuotaLock } from '../../utils/accountQuota';
 import { FREE_DIVISION_LIMIT, managementLimits } from '../../utils/managementLimits';
 import { adFreeIsActive } from './adFreePolicy';
 import type { ManagementCapability } from './resourceAccessPolicy';
-import type { ResourceActor } from './resourceAccessResolver';
+export type ResourceActor = { id: string; rol: UserRole };
 
 export type LeaguePlanClient = Pick<Prisma.TransactionClient, 'user' | 'liga' | 'division' | 'billingAccount' | 'billingAdFreeCoverage' | 'billingManagementSelection' | '$queryRaw'>;
 

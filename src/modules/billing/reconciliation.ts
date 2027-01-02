@@ -8,9 +8,7 @@ import {
   type BillingProviderIssueCode,
 } from './providerNormalizer';
 import { persistNormalizedGoogleLedger } from './providerLedger';
-import { persistLedgerAndMaterializeStoreAccess } from './effectiveAccessMaterializer';
 import { getRevenueCatCustomer, RevenueCatProviderError } from './revenueCatClient';
-import { observePaidAccessShadow } from './paidAccessShadow';
 import { reconcileAdFree } from './adFreeService';
 
 type AppEnvironment = typeof env.APP_ENV;
@@ -35,7 +33,6 @@ export interface BillingReconciliationDependencies {
   getCatalog?: typeof getActiveBillingCatalog;
   getCustomer?: typeof getRevenueCatCustomer;
   persistLedger?: typeof persistNormalizedGoogleLedger;
-  observePaidAccess?: typeof observePaidAccessShadow;
 }
 
 function summarizeIssues(issues: BillingProviderIssue[]): BillingReconciliationIssueSummary[] {
@@ -72,10 +69,7 @@ export async function reconcileRevenueCatGoogleLedger(
   const appEnvironment = dependencies.appEnvironment ?? env.APP_ENV;
   const getCatalog = dependencies.getCatalog ?? getActiveBillingCatalog;
   const getCustomer = dependencies.getCustomer ?? getRevenueCatCustomer;
-  const persistLedger = dependencies.persistLedger
-    ?? (env.BILLING_EFFECTIVE_ACCESS_MATERIALIZATION_ENABLED
-      ? persistLedgerAndMaterializeStoreAccess
-      : persistNormalizedGoogleLedger);
+  const persistLedger = dependencies.persistLedger ?? persistNormalizedGoogleLedger;
 
   try {
     if (env.BILLING_AD_FREE_ENABLED) return await reconcileAdFree(billingAccountId, getCustomer);
@@ -97,9 +91,6 @@ export async function reconcileRevenueCatGoogleLedger(
       expectedStoreEnvironment: appEnvironment === 'production' ? 'PRODUCTION' : 'SANDBOX',
     });
     const persisted = await persistLedger(billingAccountId, normalized);
-    if (env.BILLING_PAID_ACCESS_SHADOW_ENABLED) {
-      await (dependencies.observePaidAccess ?? observePaidAccessShadow)(billingAccountId);
-    }
     const result = completionResult(snapshot.subscriptions.length, persisted, normalized.issues);
 
     logger.info({

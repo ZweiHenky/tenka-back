@@ -5,9 +5,6 @@ import { pruneNotificationHistory } from '../modules/notification/retention';
 import { env } from '../config/env';
 import { processWebhookEvents, purgeProcessedWebhookPayloads } from '../modules/billing/webhookWorker';
 import { processPeriodicReconciliations } from '../modules/billing/periodicReconciliationWorker';
-import { processCheckoutAttempts } from '../modules/billing/checkoutAttemptWorker';
-import { processScheduledChangeFollowups } from '../modules/billing/scheduledChangeWorker';
-import { processBillingGraceExpirations } from '../modules/billing/billingGraceExpiryWorker';
 import { createDueProcessor, type BatchResult } from './dueProcessor';
 import { registerJobSignal, type BackgroundJob } from './jobSignals';
 
@@ -24,14 +21,11 @@ export function backgroundJobDefinitions(): JobDefinition[] {
     { name: 'tag-cleanup', run: () => cleanupService.processTagCleanupJobs() },
     { name: 'notification-outbox', run: () => notificationService.processOutboxJobs() },
     { name: 'notification-retention', run: pruneNotificationHistory, maxMaintenanceBatches: 10 },
-    { name: 'billing-grace-expiry', run: () => processBillingGraceExpirations() },
   ];
   if (env.BILLING_REVENUECAT_ENABLED) {
     jobs.push(
       { name: 'billing-webhook', run: () => processWebhookEvents() },
       { name: 'billing-webhook-retention', run: () => purgeProcessedWebhookPayloads() },
-      { name: 'billing-checkout', run: () => processCheckoutAttempts(), maxMaintenanceBatches: 10 },
-      { name: 'billing-change-followup', run: () => processScheduledChangeFollowups(), maxMaintenanceBatches: 10 },
     );
     if (env.BILLING_PERIODIC_RECONCILIATION_ENABLED) {
       jobs.push({

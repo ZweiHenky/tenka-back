@@ -4,11 +4,6 @@ const mocks = vi.hoisted(() => ({
   env: {
     APP_ENV: 'local',
     DATABASE_URL: 'postgresql://test:test@localhost:5432/test',
-    BILLING_PURCHASES_ENABLED: false,
-    BILLING_REVENUECAT_ENABLED: false,
-    BILLING_EFFECTIVE_ACCESS_MATERIALIZATION_ENABLED: false,
-    BILLING_RESOURCE_ACCESS_SHADOW_ENABLED: false,
-    BILLING_RESOURCE_ACCESS_ENFORCEMENT_ENABLED: false,
   },
 }));
 
@@ -19,17 +14,11 @@ vi.mock('../../config/logger', () => ({ logger: { warn: vi.fn() } }));
 import {
   getAdminBillingOperationalControl,
   operationalControlInternals,
-  resolvePurchasesEnabled,
   setAdminBillingOperationalControl,
 } from './operationalControlService';
 
 describe('billing operational control service', () => {
   beforeEach(() => {
-    mocks.env.BILLING_PURCHASES_ENABLED = false;
-    mocks.env.BILLING_REVENUECAT_ENABLED = false;
-    mocks.env.BILLING_EFFECTIVE_ACCESS_MATERIALIZATION_ENABLED = false;
-    mocks.env.BILLING_RESOURCE_ACCESS_SHADOW_ENABLED = false;
-    mocks.env.BILLING_RESOURCE_ACCESS_ENFORCEMENT_ENABLED = false;
     vi.clearAllMocks();
   });
 
@@ -91,24 +80,4 @@ describe('billing operational control service', () => {
     }) });
   });
 
-  it('keeps historical capacity purchases disabled even with every rollout layer enabled', async () => {
-    const findUnique = vi.fn().mockResolvedValue({ mode: 'ENABLED' });
-    const client = { billingOperationalControl: { findUnique } } as never;
-    await expect(resolvePurchasesEnabled('PREVIEW', true, client)).resolves.toBe(false);
-    expect(findUnique).not.toHaveBeenCalled();
-
-    mocks.env.BILLING_PURCHASES_ENABLED = true;
-    mocks.env.BILLING_REVENUECAT_ENABLED = true;
-    mocks.env.BILLING_EFFECTIVE_ACCESS_MATERIALIZATION_ENABLED = true;
-    await expect(resolvePurchasesEnabled('PREVIEW', true, client)).resolves.toBe(false);
-
-    mocks.env.BILLING_RESOURCE_ACCESS_SHADOW_ENABLED = true;
-    mocks.env.BILLING_RESOURCE_ACCESS_ENFORCEMENT_ENABLED = true;
-    await expect(resolvePurchasesEnabled('PREVIEW', true, client)).resolves.toBe(false);
-    await expect(resolvePurchasesEnabled('PREVIEW', false, client)).resolves.toBe(false);
-
-    findUnique.mockRejectedValueOnce(new Error('database unavailable'));
-    await expect(resolvePurchasesEnabled('PREVIEW', true, client)).resolves.toBe(false);
-    expect(findUnique).not.toHaveBeenCalled();
-  });
 });

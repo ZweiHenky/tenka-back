@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, test } from 'vitest';
 import { prisma } from '../../config/database';
-import { env } from '../../config/env';
 import { truncateIntegrationBillingData } from '../../test/integration/cleanup';
 import { ensureInitialFreeManagementGrant } from '../billing/service';
 import { refereeAccessService } from './service';
@@ -70,24 +69,18 @@ async function setup() {
 describe('referee token billing enforcement', () => {
   test('consumes valid tokens independently of historical free assignments', async () => {
     const { freeLink, readOnlyLink } = await setup();
-    const previousEnforcement = env.BILLING_RESOURCE_ACCESS_ENFORCEMENT_ENABLED;
-    env.BILLING_RESOURCE_ACCESS_ENFORCEMENT_ENABLED = true;
-    try {
-      await expect(refereeAccessService.updateResultByToken(`Bearer ${freeLink.token}`, {
-        expectedVersion: 0, estado: 'FINALIZADO', golesLocal: 0, golesVisitante: 0, allocations: [],
-      })).resolves.toMatchObject({ id: ids.freeMatch, estado: 'FINALIZADO', version: 1 });
-      await expect(prisma.partidoRefereeAccess.findFirstOrThrow({ where: { partidoId: ids.freeMatch } }))
-        .resolves.toMatchObject({ usedAt: expect.any(Date) });
+    await expect(refereeAccessService.updateResultByToken(`Bearer ${freeLink.token}`, {
+      expectedVersion: 0, estado: 'FINALIZADO', golesLocal: 0, golesVisitante: 0, allocations: [],
+    })).resolves.toMatchObject({ id: ids.freeMatch, estado: 'FINALIZADO', version: 1 });
+    await expect(prisma.partidoRefereeAccess.findFirstOrThrow({ where: { partidoId: ids.freeMatch } }))
+      .resolves.toMatchObject({ usedAt: expect.any(Date) });
 
-      await expect(refereeAccessService.updateResultByToken(`Bearer ${readOnlyLink.token}`, {
-        expectedVersion: 0, estado: 'FINALIZADO', golesLocal: 0, golesVisitante: 0, allocations: [],
-      })).resolves.toMatchObject({ id: ids.readOnlyMatch, estado: 'FINALIZADO', version: 1 });
-      await expect(prisma.partido.findUniqueOrThrow({ where: { id: ids.readOnlyMatch } }))
-        .resolves.toMatchObject({ estado: 'FINALIZADO', version: 1, golesLocal: 0, golesVisitante: 0 });
-      await expect(prisma.partidoRefereeAccess.findFirstOrThrow({ where: { partidoId: ids.readOnlyMatch } }))
-        .resolves.toMatchObject({ usedAt: expect.any(Date) });
-    } finally {
-      env.BILLING_RESOURCE_ACCESS_ENFORCEMENT_ENABLED = previousEnforcement;
-    }
+    await expect(refereeAccessService.updateResultByToken(`Bearer ${readOnlyLink.token}`, {
+      expectedVersion: 0, estado: 'FINALIZADO', golesLocal: 0, golesVisitante: 0, allocations: [],
+    })).resolves.toMatchObject({ id: ids.readOnlyMatch, estado: 'FINALIZADO', version: 1 });
+    await expect(prisma.partido.findUniqueOrThrow({ where: { id: ids.readOnlyMatch } }))
+      .resolves.toMatchObject({ estado: 'FINALIZADO', version: 1, golesLocal: 0, golesVisitante: 0 });
+    await expect(prisma.partidoRefereeAccess.findFirstOrThrow({ where: { partidoId: ids.readOnlyMatch } }))
+      .resolves.toMatchObject({ usedAt: expect.any(Date) });
   }, 45_000);
 });

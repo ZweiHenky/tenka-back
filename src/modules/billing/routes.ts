@@ -7,7 +7,7 @@ import { AppError } from '../../utils/errors';
 
 const router = Router();
 
-// Las versiones anteriores pueden terminar operaciones existentes, pero no abrir otras.
+// Mantener el error estable para clientes anteriores sin acceder a datos archivados.
 export function retiredCapacitySale(): never {
   throw new AppError(410, 'Los planes por división se retiraron. Actualiza la app para consultar los planes vigentes.', 'BILLING_CAPACITY_RETIRED');
 }
@@ -32,24 +32,24 @@ router.post(
 router.get('/state', billingController.state);
 router.post('/bootstrap', requireRole('LIGA'), billingController.bootstrap);
 router.get('/catalog', requireRole('LIGA'), billingController.catalog);
-router.get('/purchase-selection', requireRole('LIGA'), billingController.purchaseSelection);
+router.get('/purchase-selection', requireRole('LIGA'), retiredCapacitySale);
 router.put('/purchase-selection', requireRole('LIGA'), retiredCapacitySale);
-router.get('/checkout-attempts/active', requireRole('LIGA'), billingController.activeCheckout);
+router.get('/checkout-attempts/active', requireRole('LIGA'), retiredCapacitySale);
 router.post('/checkout-attempts', requireRole('LIGA'), billingSyncLimiter, retiredCapacitySale);
 router.post(
   '/checkout-attempts/:attemptId/outcome',
   requireRole('LIGA'),
   billingCheckoutOutcomeLimiter,
-  billingController.checkoutOutcome,
+  retiredCapacitySale,
 );
 router.post(
   '/checkout-attempts/:attemptId/abandon',
   requireRole('LIGA'),
   billingSyncLimiter,
   destructiveOperationLimiter,
-  billingController.abandonCheckout,
+  retiredCapacitySale,
 );
-router.post('/sync', requireRole('LIGA'), billingSyncLimiter, billingController.sync);
+router.post('/sync', requireRole('LIGA'), billingSyncLimiter, retiredCapacitySale);
 router.post('/change-preview', requireRole('LIGA'), billingSyncLimiter, retiredCapacitySale);
 router.post(
   '/change-operations/confirm',
@@ -70,7 +70,7 @@ router.post(
   requireRole('LIGA'),
   billingSyncLimiter,
   destructiveOperationLimiter,
-  billingController.abandonChangeOperation,
+  retiredCapacitySale,
 );
 
 export { router as billingRouter };

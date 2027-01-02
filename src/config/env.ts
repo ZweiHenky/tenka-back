@@ -79,11 +79,6 @@ const backendEnvSchema = z.object({
   BILLING_AD_FREE_ENABLED: booleanFlag,
   BILLING_AD_FREE_PURCHASES_ENABLED: booleanFlag,
   BILLING_PERIODIC_RECONCILIATION_ENABLED: booleanFlag,
-  BILLING_EFFECTIVE_ACCESS_MATERIALIZATION_ENABLED: booleanFlag,
-  BILLING_PAID_ACCESS_SHADOW_ENABLED: booleanFlag,
-  BILLING_RESOURCE_ACCESS_SHADOW_ENABLED: booleanFlag,
-  BILLING_RESOURCE_ACCESS_ENFORCEMENT_ENABLED: booleanFlag,
-  BILLING_PURCHASES_ENABLED: booleanFlag,
   BILLING_RECONCILIATION_ACTIVE_INTERVAL_MINUTES: z.coerce.number().int().min(60).max(10080).default(1440),
   BILLING_RECONCILIATION_CRITICAL_INTERVAL_MINUTES: z.coerce.number().int().min(30).max(1440).default(360),
   BILLING_RECONCILIATION_BATCH_SIZE: z.coerce.number().int().min(1).max(20).default(5),
@@ -99,7 +94,6 @@ const backendEnvSchema = z.object({
   BILLING_WEBHOOK_PAYLOAD_RETENTION_DAYS: z.coerce.number().int().min(1).max(365).default(90),
   BILLING_SYNC_RATE_LIMIT: z.coerce.number().int().min(1).max(1000).default(10),
   BILLING_SYNC_RATE_WINDOW_MINUTES: z.coerce.number().int().min(1).max(1440).default(10),
-  BILLING_GRACE_DAYS: z.coerce.number().int().min(0).max(30).default(7),
   CORS_ALLOWED_ORIGINS: z.string().trim().default('http://localhost:8081,http://localhost:19006,http://localhost:3000'),
   JSON_BODY_LIMIT: bodyLimit.default('100kb'),
   URLENCODED_BODY_LIMIT: bodyLimit.default('100kb'),
@@ -183,51 +177,6 @@ const backendEnvSchema = z.object({
   if (values.BILLING_AD_FREE_PURCHASES_ENABLED && !values.BILLING_AD_FREE_ENABLED) {
     context.addIssue({ code: 'custom', path: ['BILLING_AD_FREE_PURCHASES_ENABLED'], message: 'requires BILLING_AD_FREE_ENABLED=true and completed store setup' });
   }
-  if (values.BILLING_EFFECTIVE_ACCESS_MATERIALIZATION_ENABLED && !values.BILLING_REVENUECAT_ENABLED) {
-    context.addIssue({
-      code: 'custom',
-      path: ['BILLING_EFFECTIVE_ACCESS_MATERIALIZATION_ENABLED'],
-      message: 'requires BILLING_REVENUECAT_ENABLED=true',
-    });
-  }
-  if (values.BILLING_PAID_ACCESS_SHADOW_ENABLED && !values.BILLING_EFFECTIVE_ACCESS_MATERIALIZATION_ENABLED) {
-    context.addIssue({
-      code: 'custom',
-      path: ['BILLING_PAID_ACCESS_SHADOW_ENABLED'],
-      message: 'requires BILLING_EFFECTIVE_ACCESS_MATERIALIZATION_ENABLED=true',
-    });
-  }
-  if (values.BILLING_RESOURCE_ACCESS_SHADOW_ENABLED && !values.BILLING_EFFECTIVE_ACCESS_MATERIALIZATION_ENABLED) {
-    context.addIssue({
-      code: 'custom',
-      path: ['BILLING_RESOURCE_ACCESS_SHADOW_ENABLED'],
-      message: 'requires BILLING_EFFECTIVE_ACCESS_MATERIALIZATION_ENABLED=true',
-    });
-  }
-  if (values.BILLING_RESOURCE_ACCESS_ENFORCEMENT_ENABLED
-    && (!values.BILLING_EFFECTIVE_ACCESS_MATERIALIZATION_ENABLED
-      || !values.BILLING_RESOURCE_ACCESS_SHADOW_ENABLED)) {
-    context.addIssue({
-      code: 'custom',
-      path: ['BILLING_RESOURCE_ACCESS_ENFORCEMENT_ENABLED'],
-      message: 'requires BILLING_EFFECTIVE_ACCESS_MATERIALIZATION_ENABLED=true and BILLING_RESOURCE_ACCESS_SHADOW_ENABLED=true',
-    });
-  }
-  if (values.BILLING_PURCHASES_ENABLED && !values.BILLING_REVENUECAT_ENABLED) {
-    context.addIssue({
-      code: 'custom',
-      path: ['BILLING_PURCHASES_ENABLED'],
-      message: 'requires BILLING_REVENUECAT_ENABLED=true',
-    });
-  }
-  if (values.BILLING_PURCHASES_ENABLED && !values.BILLING_EFFECTIVE_ACCESS_MATERIALIZATION_ENABLED) {
-    context.addIssue({
-      code: 'custom',
-      path: ['BILLING_PURCHASES_ENABLED'],
-      message: 'requires BILLING_EFFECTIVE_ACCESS_MATERIALIZATION_ENABLED=true',
-    });
-  }
-
   if (values.REVENUECAT_WEBHOOK_SECRET
     && values.REVENUECAT_WEBHOOK_SECRET === values.REVENUECAT_WEBHOOK_PREVIOUS_SECRET) {
     context.addIssue({

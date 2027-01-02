@@ -9,7 +9,6 @@ import type {
   BillingIntervalName,
   BillingStoreName,
 } from './types';
-import { resolvePurchasesEnabled } from './operationalControlService';
 import { assertCatalogEnvironment, GOOGLE_THREE_PREVIEW_OFFERING, GOOGLE_THREE_QUARTERLY_PREVIEW_VERSION } from './catalogVersions';
 import { MX_2026_09_V1_CATALOG_MANIFEST } from './manifests/mx-2026-09-v1';
 
@@ -29,7 +28,7 @@ const INTERVALS: Array<{
 
 export const BILLING_CATALOG_PHYSICAL_PRODUCT_COUNT = CAPACITIES.length * INTERVALS.length * STORES.length;
 
-type BillingCatalogClient = Pick<PrismaClient, 'billingCatalogRelease' | 'billingOperationalControl'>;
+type BillingCatalogClient = Pick<PrismaClient, 'billingCatalogRelease'>;
 
 function matrixKey(product: BillingCatalogProductInput): string {
   return `${product.capacity}:${product.billingInterval}:${product.store}`;
@@ -175,7 +174,7 @@ export async function getActiveBillingCatalog(
     available: true,
     environment,
     release: { id: release.id, version: release.version, products: release.products },
-    purchasesEnabled: await resolvePurchasesEnabled(environment, true, client),
+    purchasesEnabled: false,
   };
 }
 

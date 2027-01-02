@@ -1,11 +1,7 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { env } from '../../config/env';
+import { describe, expect, it, vi } from 'vitest';
+import { resolveLeaguePlan } from './leaguePlan';
 vi.mock('./leaguePlan', () => ({ resolveLeaguePlan: vi.fn().mockResolvedValue({ limits: { teams: null, leagues: 1, divisions: 3 } }) }));
 
-vi.mock('./paidAccessShadow', () => ({
-  resolvePaidAccessShadowInTransaction: vi.fn().mockResolvedValue({ state: 'NONE', reason: 'NO_CURRENT_PERIOD' }),
-}));
-import { resolvePaidAccessShadowInTransaction } from './paidAccessShadow';
 import {
   bootstrapBillingAccount,
   detachBillingAccount,
@@ -14,12 +10,6 @@ import {
   getBillingState,
   resolveAccountAccessPolicy,
 } from './service';
-
-const originalEnforcement = env.BILLING_RESOURCE_ACCESS_ENFORCEMENT_ENABLED;
-afterEach(() => {
-  env.BILLING_RESOURCE_ACCESS_ENFORCEMENT_ENABLED = originalEnforcement;
-  vi.mocked(resolvePaidAccessShadowInTransaction).mockResolvedValue({ state: 'NONE', reason: 'NO_CURRENT_PERIOD' });
-});
 
 describe('billing free foundation', () => {
   it('returns the existing account under the canonical account lock', async () => {
@@ -82,6 +72,20 @@ describe('billing free foundation', () => {
       purchasesEnabled: false,
     });
     expect(client.$transaction).toHaveBeenCalledOnce();
+  });
+
+  it('reports Plan 1 without inviting older clients to purchase capacity', async () => {
+    vi.mocked(resolveLeaguePlan).mockResolvedValueOnce({
+      code: 'PLAN_1', limits: { teams: null, leagues: 1, divisions: null },
+    } as Awaited<ReturnType<typeof resolveLeaguePlan>>);
+    const client = {
+      user: { findUnique: vi.fn().mockResolvedValue({ rol: 'LIGA' }) },
+      billingAccount: { findUnique: vi.fn().mockResolvedValue({ id: 'billing-1', freeGrants: [] }) },
+    };
+    await expect(getBillingState('user-1', client as never)).resolves.toMatchObject({
+      effectiveAccess: 'PAID', limits: { leagues: 1, divisions: null },
+      purchasesEnabled: false, nextAction: null, activeChangeOperation: null,
+    });
   });
 
   it('rejects bootstrap when the database role is not LIGA', async () => {
@@ -172,11 +176,9 @@ describe('billing free foundation', () => {
   });
 
   it('does not create a late free grant while paid access is current', async () => {
-    vi.mocked(resolvePaidAccessShadowInTransaction).mockResolvedValue({
-      state: 'PAID', capacity: 2, assignments: [],
-    });
     const create = vi.fn();
     const tx = {
+      $queryRaw: vi.fn().mockResolvedValue([{ now: new Date('2026-10-01T00:00:00Z') }]),
       billingAccount: { findUnique: vi.fn().mockResolvedValue({ id: 'billing-1' }) },
       freeManagementGrant: { findFirst: vi.fn().mockResolvedValue(null), create },
       billingPeriod: { findFirst: vi.fn().mockResolvedValue({

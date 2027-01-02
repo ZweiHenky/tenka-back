@@ -129,29 +129,6 @@ enum BillingStore {
   GOOGLE
 }
 
-enum BillingChangeOperationType {
-  GOOGLE_TWO_STEP
-  GOOGLE_CAPACITY_CHANGE
-}
-
-enum BillingChangeOperationStatus {
-  DRAFT
-  FIRST_PURCHASE_PENDING
-  FIRST_VERIFICATION_PENDING
-  FIRST_VERIFIED
-  SECOND_STEP_PENDING
-  SCHEDULED
-  COMPLETED
-  CANCELED
-  ABANDONED
-}
-
-enum BillingCheckoutAttemptPurpose {
-  INITIAL_PURCHASE
-  PRODUCT_CHANGE_FIRST_STEP
-  PRODUCT_CHANGE_FINAL_STEP
-}
-
 enum BillingInterval {
   MONTHLY
   QUARTERLY
@@ -253,44 +230,6 @@ enum BillingLocalGraceStatus {
 
 enum BillingLocalGraceReason {
   BILLING_FAILURE
-}
-
-enum BillingPurchaseSelectionStatus {
-  DRAFT
-  LOCKED
-  APPLIED
-  SUPERSEDED
-}
-
-enum BillingCheckoutAttemptStatus {
-  PREPARED
-  STORE_PENDING
-  VERIFICATION_PENDING
-  CANCEL_REPORTED
-  VERIFYING
-  VERIFIED
-  CANCELED
-  REJECTED
-  OWNERSHIP_CONFLICT
-  ABANDONED
-}
-
-enum BillingVerificationStatus {
-  PENDING
-  VERIFIED
-  OWNERSHIP_CONFLICT
-  REJECTED
-}
-
-enum DivisionCapacityAssignmentSource {
-  FREE_CONVERSION
-  PURCHASE_SELECTION
-  PURCHASE_FALLBACK
-  DIRECT
-  PERIOD_ROLLOVER
-  GRACE_RECOVERY
-  RENEWAL_SELECTION
-  RENEWAL_FALLBACK
 }
 
 enum BillingAuditAction {
@@ -411,10 +350,6 @@ model BillingAccount {
   providerPeriods BillingProviderPeriod[]
   billingPeriods BillingPeriod[]
   periodicReconciliation BillingRevenueCatReconciliation?
-  purchaseSelections BillingPurchaseSelection[]
-  checkoutAttempts BillingCheckoutAttempt[]
-  billingVerifications BillingVerification[]
-  changeOperations BillingChangeOperation[]
   localGraces BillingLocalGrace[]
   adFreeCoverage BillingAdFreeCoverage[]
   adFreeAttempts BillingAdFreeAttempt[]
@@ -486,120 +421,6 @@ model BillingOperationalControl {
   @@map("billing_operational_controls")
 }
 
-model BillingPurchaseSelection {
-  id                   String                         @id @default(cuid())
-  billingAccountId     String
-  logicalProductId     String
-  billingInterval      BillingInterval
-  targetCapacity       Int
-  status               BillingPurchaseSelectionStatus @default(DRAFT)
-  version              Int                            @default(1)
-  lockedAt             DateTime?                      @db.Timestamptz(3)
-  checkoutAttemptId    String?                        @unique(map: "billing_purchase_selections_checkout_attempt_key")
-  consumedByPeriodId   String?                        @unique(map: "billing_purchase_selections_consumed_period_key")
-  createdAt            DateTime                       @default(now())
-  updatedAt            DateTime                       @updatedAt
-
-  billingAccount   BillingAccount                 @relation(fields: [billingAccountId], references: [id], onDelete: Restrict, map: "billing_purchase_selections_account_fkey")
-  consumedByPeriod BillingPeriod?                  @relation("BillingPeriodPurchaseSelection", fields: [consumedByPeriodId], references: [id], onDelete: Restrict, map: "billing_purchase_selections_consumed_period_fkey")
-  checkoutAttempt  BillingCheckoutAttempt?          @relation("ActiveCheckoutAttempt", fields: [checkoutAttemptId], references: [id], onDelete: Restrict, map: "billing_purchase_selections_checkout_attempt_fkey")
-  checkoutAttempts BillingCheckoutAttempt[]         @relation("CheckoutAttemptSelection")
-  items            BillingPurchaseSelectionItem[]
-
-  @@index([billingAccountId, status], map: "billing_purchase_selections_account_status_idx")
-  @@map("billing_purchase_selections")
-}
-
-model BillingCheckoutAttempt {
-  id                         String                       @id @default(cuid())
-  billingAccountId           String
-  purchaseSelectionId        String?
-  changeOperationId          String?
-  purpose                    BillingCheckoutAttemptPurpose @default(INITIAL_PURCHASE)
-  store                      BillingStore
-  catalogReleaseIdSnapshot   String
-  logicalProductIdSnapshot   String
-  billingIntervalSnapshot    BillingInterval
-  targetCapacitySnapshot     Int
-  offeringIdSnapshot         String
-  packageIdSnapshot          String
-  storeProductIdSnapshot     String
-  basePlanIdSnapshot         String?
-  revenueCatProductIdentifierSnapshot String?
-  status                     BillingCheckoutAttemptStatus @default(PREPARED)
-  version                    Int                          @default(1)
-  idempotencyKey             String
-  requestFingerprint         String
-  startedAt                  DateTime                     @db.Timestamptz(3)
-  sdkOutcomeAt               DateTime?                    @db.Timestamptz(3)
-  nextVerificationAt         DateTime?                    @db.Timestamptz(3)
-  lastVerificationAt         DateTime?                    @db.Timestamptz(3)
-  verificationAttempts       Int                          @default(0)
-  leaseUntil                 DateTime?                    @db.Timestamptz(3)
-  lockedBy                   String?
-  terminalAt                 DateTime?                    @db.Timestamptz(3)
-  lastErrorCode              String?
-  createdAt                  DateTime                     @default(now())
-  updatedAt                  DateTime                     @updatedAt
-
-  billingAccount    BillingAccount             @relation(fields: [billingAccountId], references: [id], onDelete: Restrict, map: "billing_checkout_attempts_account_fkey")
-  purchaseSelection BillingPurchaseSelection?  @relation("CheckoutAttemptSelection", fields: [purchaseSelectionId], references: [id], onDelete: Restrict, map: "billing_checkout_attempts_selection_fkey")
-  changeOperation   BillingChangeOperation?     @relation(fields: [changeOperationId], references: [id], onDelete: Restrict, map: "billing_checkout_attempts_change_operation_fkey")
-  activeForSelection BillingPurchaseSelection? @relation("ActiveCheckoutAttempt")
-  verification      BillingVerification?
-
-  @@unique([billingAccountId, idempotencyKey], map: "billing_checkout_attempts_account_idempotency_key")
-  @@index([status, nextVerificationAt, leaseUntil], map: "billing_checkout_attempts_due_idx")
-  @@index([purchaseSelectionId, createdAt], map: "billing_checkout_attempts_selection_created_idx")
-  @@index([changeOperationId, purpose, createdAt], map: "billing_checkout_attempts_operation_purpose_created_idx")
-  @@map("billing_checkout_attempts")
-}
-
-model BillingVerification {
-  id                          String                    @id @default(cuid())
-  billingAccountId            String
-  checkoutAttemptId           String                    @unique(map: "billing_verifications_checkout_attempt_key")
-  store                       BillingStore
-  idempotencyKey              String
-  requestFingerprint          String
-  providerSubscriptionChainId String?
-  providerTransactionId       String?
-  status                      BillingVerificationStatus @default(PENDING)
-  requestedAt                 DateTime                  @db.Timestamptz(3)
-  lastAttemptAt               DateTime?                 @db.Timestamptz(3)
-  verifiedAt                  DateTime?                 @db.Timestamptz(3)
-  attemptCount                Int                       @default(0)
-  lastErrorCode               String?
-  createdAt                   DateTime                  @default(now())
-  updatedAt                   DateTime                  @updatedAt
-
-  billingAccount BillingAccount                   @relation(fields: [billingAccountId], references: [id], onDelete: Restrict, map: "billing_verifications_account_fkey")
-  checkoutAttempt BillingCheckoutAttempt           @relation(fields: [checkoutAttemptId], references: [id], onDelete: Restrict, map: "billing_verifications_checkout_attempt_fkey")
-  providerSubscriptionChain BillingProviderSubscriptionChain? @relation(fields: [providerSubscriptionChainId], references: [id], onDelete: Restrict, map: "billing_verifications_chain_fkey")
-  firstForChangeOperation BillingChangeOperation? @relation("BillingChangeOperationFirstVerification")
-  secondForChangeOperation BillingChangeOperation? @relation("BillingChangeOperationSecondVerification")
-
-  @@unique([billingAccountId, idempotencyKey], map: "billing_verifications_account_idempotency_key")
-  @@index([status, requestedAt], map: "billing_verifications_status_requested_idx")
-  @@index([providerSubscriptionChainId], map: "billing_verifications_chain_idx")
-  @@map("billing_verifications")
-}
-
-model BillingPurchaseSelectionItem {
-  id                     String   @id @default(cuid())
-  purchaseSelectionId    String
-  slotNumber             Int
-  divisionIdSnapshot     String
-  createdAt              DateTime @default(now())
-
-  purchaseSelection BillingPurchaseSelection @relation(fields: [purchaseSelectionId], references: [id], onDelete: Restrict, map: "billing_purchase_selection_items_selection_fkey")
-
-  @@unique([purchaseSelectionId, slotNumber], map: "billing_purchase_selection_items_selection_slot_key")
-  @@unique([purchaseSelectionId, divisionIdSnapshot], map: "billing_purchase_selection_items_selection_division_key")
-  @@index([divisionIdSnapshot], map: "billing_purchase_selection_items_division_idx")
-  @@map("billing_purchase_selection_items")
-}
-
 model BillingProviderIdentity {
   id                       String                        @id @default(cuid())
   billingAccountId         String
@@ -641,7 +462,7 @@ model FreeManagementGrant {
   division       Division?       @relation(fields: [divisionId], references: [id], onDelete: SetNull)
   league         Liga?           @relation(fields: [leagueId], references: [id], onDelete: SetNull)
   convertedToBillingPeriod BillingPeriod? @relation(fields: [convertedToBillingPeriodId], references: [id], onDelete: Restrict, map: "free_grants_converted_period_fkey")
-  convertedToAssignment DivisionCapacityAssignment? @relation(fields: [convertedToAssignmentId], references: [id], onDelete: Restrict, map: "free_grants_converted_assignment_fkey")
+  convertedToAssignment BillingCapacityArchive? @relation(fields: [convertedToAssignmentId], references: [assignmentId], onDelete: Restrict, onUpdate: Restrict, map: "free_grants_converted_assignment_fkey") @ignore
   sourceLocalGrace BillingLocalGrace? @relation(fields: [sourceLocalGraceId], references: [id], onDelete: Restrict, map: "free_management_grants_source_local_grace_fkey")
 
   @@index([userId, endedAt])
@@ -684,9 +505,6 @@ model BillingProductCatalog {
   createdAt                    DateTime        @default(now())
 
   catalogRelease BillingCatalogRelease @relation(fields: [catalogReleaseId], references: [id], onDelete: Restrict)
-  sourceForChangeOperations BillingChangeOperation[] @relation("BillingChangeOperationSourceVariant")
-  intermediateForChangeOperations BillingChangeOperation[] @relation("BillingChangeOperationIntermediateVariant")
-  targetForChangeOperations BillingChangeOperation[] @relation("BillingChangeOperationTargetVariant")
 
   @@unique([catalogReleaseId, revenueCatOfferingId, revenueCatPackageId, store], map: "billing_product_catalog_offering_package_store_key")
   @@index([catalogReleaseId, store, storeProductId, basePlanId], map: "billing_product_catalog_release_store_product_plan_idx")
@@ -780,52 +598,6 @@ model BillingWebhookObservation {
   @@map("billing_webhook_observations")
 }
 
-model BillingChangeOperation {
-  id                          String                    @id @default(cuid())
-  billingAccountId            String
-  providerSubscriptionChainId String
-  store                       BillingStore              @default(GOOGLE)
-  idempotencyKey              String
-  requestFingerprint          String
-  abandonIdempotencyKey       String?
-  abandonRequestFingerprint   String?
-  type                        BillingChangeOperationType
-  status                      BillingChangeOperationStatus @default(DRAFT)
-  sourceVariantId             String
-  intermediateVariantId       String
-  targetVariantId             String
-  sourceBillingPeriodId       String?
-  renewalDivisionIds          String[]                  @default([])
-  firstVerificationId         String?                   @unique(map: "billing_change_operations_first_verification_key")
-  secondVerificationId        String?                   @unique(map: "billing_change_operations_second_verification_key")
-  scheduledAt                 DateTime?                 @db.Timestamptz(3)
-  completedAt                 DateTime?                 @db.Timestamptz(3)
-  nextReconciliationAt        DateTime?                 @db.Timestamptz(3)
-  reconciliationLeaseUntil    DateTime?                 @db.Timestamptz(3)
-  reconciliationLockedBy      String?
-  reconciliationAttempts      Int                       @default(0)
-  lastErrorCode               String?
-  version                     Int                       @default(1)
-  createdAt                   DateTime                  @default(now())
-  updatedAt                   DateTime                  @updatedAt
-
-  billingAccount            BillingAccount                    @relation(fields: [billingAccountId], references: [id], onDelete: Restrict, map: "billing_change_operations_account_fkey")
-  providerSubscriptionChain BillingProviderSubscriptionChain  @relation(fields: [providerSubscriptionChainId], references: [id], onDelete: Restrict, map: "billing_change_operations_chain_fkey")
-  firstVerification         BillingVerification?              @relation("BillingChangeOperationFirstVerification", fields: [firstVerificationId], references: [id], onDelete: Restrict, map: "billing_change_operations_first_verification_fkey")
-  secondVerification        BillingVerification?              @relation("BillingChangeOperationSecondVerification", fields: [secondVerificationId], references: [id], onDelete: Restrict, map: "billing_change_operations_second_verification_fkey")
-  checkoutAttempts          BillingCheckoutAttempt[]
-  @@index([status, nextReconciliationAt, reconciliationLeaseUntil], map: "billing_change_operations_followup_idx")
-  sourceVariant             BillingProductCatalog             @relation("BillingChangeOperationSourceVariant", fields: [sourceVariantId], references: [id], onDelete: Restrict, map: "billing_change_operations_source_variant_fkey")
-  intermediateVariant       BillingProductCatalog             @relation("BillingChangeOperationIntermediateVariant", fields: [intermediateVariantId], references: [id], onDelete: Restrict, map: "billing_change_operations_intermediate_variant_fkey")
-  targetVariant             BillingProductCatalog             @relation("BillingChangeOperationTargetVariant", fields: [targetVariantId], references: [id], onDelete: Restrict, map: "billing_change_operations_target_variant_fkey")
-
-  @@unique([billingAccountId, idempotencyKey], map: "billing_change_operations_account_idempotency_key")
-  @@unique([billingAccountId, abandonIdempotencyKey], map: "billing_change_operations_account_abandon_idempotency_key")
-  @@index([billingAccountId, status])
-  @@index([providerSubscriptionChainId, status])
-  @@map("billing_change_operations")
-}
-
 model BillingProviderSubscriptionChain {
   id                     String       @id @default(cuid())
   billingAccountId       String
@@ -835,8 +607,6 @@ model BillingProviderSubscriptionChain {
 
   billingAccount BillingAccount               @relation(fields: [billingAccountId], references: [id], onDelete: Restrict)
   subscriptions  BillingProviderSubscription[]
-  verifications BillingVerification[]
-  changeOperations BillingChangeOperation[]
 
   @@unique([store, providerChainReference])
   @@index([billingAccountId, store])
@@ -905,7 +675,6 @@ model BillingTransaction {
   billingAccount BillingAccount              @relation(fields: [billingAccountId], references: [id], onDelete: Restrict)
   subscription  BillingProviderSubscription? @relation(fields: [providerSubscriptionId], references: [id], onDelete: Restrict)
   providerPeriods BillingProviderPeriod[]
-  capacityGrant BillingCapacityGrant?
 
   @@unique([store, providerTransactionId])
   @@index([billingAccountId, purchasedAt])
@@ -980,10 +749,7 @@ model BillingPeriod {
   replacedBy BillingPeriod?            @relation("BillingPeriodReplacement", fields: [replacedByPeriodId], references: [id], onDelete: Restrict, map: "billing_periods_replacement_fkey")
   replaces BillingPeriod[]             @relation("BillingPeriodReplacement")
   providerSources BillingPeriodSource[]
-  capacityGrants BillingCapacityGrant[]
-  assignments DivisionCapacityAssignment[]
   convertedFreeGrants FreeManagementGrant[]
-  consumedPurchaseSelection BillingPurchaseSelection? @relation("BillingPeriodPurchaseSelection")
   sourceForLocalGrace BillingLocalGrace? @relation("BillingLocalGraceSourcePeriod")
   recoveryForLocalGrace BillingLocalGrace? @relation("BillingLocalGraceRecoveryPeriod")
 
@@ -1036,48 +802,18 @@ model BillingPeriodSource {
   @@map("billing_period_sources")
 }
 
-model BillingCapacityGrant {
-  id                       String   @id @default(cuid())
-  billingPeriodId          String
-  billingTransactionId     String   @unique
-  previousCapacity         Int
-  newCapacity              Int
-  logicalProductIdSnapshot String
-  effectiveAt              DateTime @db.Timestamptz(3)
-  sequence                 Int
-  createdAt                DateTime @default(now())
-
-  billingPeriod BillingPeriod     @relation(fields: [billingPeriodId], references: [id], onDelete: Restrict, map: "billing_capacity_grants_period_fkey")
-  billingTransaction BillingTransaction @relation(fields: [billingTransactionId], references: [id], onDelete: Restrict, map: "billing_capacity_grants_transaction_fkey")
-
-  @@unique([billingPeriodId, sequence], map: "billing_capacity_grants_period_sequence_key")
-  @@index([billingPeriodId, effectiveAt, sequence, id], map: "billing_capacity_grants_effective_idx")
-  @@map("billing_capacity_grants")
-}
-
-model DivisionCapacityAssignment {
-  id                  String                           @id @default(cuid())
-  billingPeriodId     String
-  slotNumber          Int
-  divisionId          String?
-  divisionIdSnapshot  String
-  divisionNameSnapshot String
-  leagueIdSnapshot    String
-  leagueNameSnapshot  String
-  ownerUserIdSnapshot String
-  assignedAt          DateTime                         @default(now()) @db.Timestamptz(3)
-  assignmentSource    DivisionCapacityAssignmentSource
-  createdAt           DateTime                         @default(now())
-
-  billingPeriod BillingPeriod @relation(fields: [billingPeriodId], references: [id], onDelete: Restrict, map: "division_capacity_assignments_period_fkey")
-  division Division?           @relation(fields: [divisionId], references: [id], onDelete: SetNull, map: "division_capacity_assignments_division_fkey")
+/// Archivo privado e inmutable. Solo se consulta mediante auditorías agregadas.
+model BillingCapacityArchive {
+  sourceTable String
+  sourceId String
+  assignmentId String? @unique
+  payload Json
+  archivedAt DateTime @default(now()) @db.Timestamptz(3)
   convertedFreeGrants FreeManagementGrant[]
 
-  @@unique([billingPeriodId, slotNumber], map: "division_capacity_assignments_period_slot_key")
-  @@unique([billingPeriodId, divisionIdSnapshot], map: "division_capacity_assignments_period_division_key")
-  @@index([divisionId], map: "division_capacity_assignments_division_idx")
-  @@index([divisionIdSnapshot, assignedAt], map: "division_capacity_assignments_snapshot_idx")
-  @@map("division_capacity_assignments")
+  @@id([sourceTable, sourceId])
+  @@map("billing_capacity_archive")
+  @@ignore
 }
 
 model Account {
@@ -1342,7 +1078,6 @@ model Division {
   canchaHorarios            DivisionCanchaHorario[]
   campeones                 DivisionCampeon[]
   freeManagementGrants      FreeManagementGrant[]
-  capacityAssignments       DivisionCapacityAssignment[]
 
   @@index([ligaId, createdAt])
   @@map("divisiones")

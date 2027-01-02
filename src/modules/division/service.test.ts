@@ -31,7 +31,6 @@ const mocks = vi.hoisted(() => ({
   closeFreeManagementGrantForDeletedResource: vi.fn(),
   resolveAccountAccessPolicy: vi.fn(),
   observeResourceAccessShadowInTransaction: vi.fn(),
-  assignDivisionCapacityInTransaction: vi.fn(),
   queryRaw: vi.fn(),
 }));
 
@@ -74,9 +73,6 @@ vi.mock('../billing/resourceAccessShadow', () => ({
   observeResourceAccessShadowInTransaction: mocks.observeResourceAccessShadowInTransaction,
 }));
 
-vi.mock('../billing/capacityAssignment', () => ({
-  assignDivisionCapacityInTransaction: mocks.assignDivisionCapacityInTransaction,
-}));
 vi.mock('../billing/leaguePlan', () => ({ recordCreatedDivision: vi.fn(), assertLeaguePlanAccess: vi.fn(), leaguePlanAccess: vi.fn().mockResolvedValue({ managementAccess: 'FULL', managementReason: 'FREE' }) }));
 
 import { divisionService } from './service';
@@ -148,7 +144,6 @@ describe('consultas privadas optimizadas de división', () => {
       await expect(divisionService.create(createData, owner)).resolves.toMatchObject({ id: 'division-1' });
       expect(mocks.resolveAccountAccessPolicy).not.toHaveBeenCalled();
       expect(mocks.ensureInitialFreeManagementGrant).not.toHaveBeenCalled();
-      expect(mocks.assignDivisionCapacityInTransaction).not.toHaveBeenCalled();
     });
     it('guarda premios conjuntamente, conserva si se omiten y borra con arreglo vacío', async () => {
       const premios = [{ tipo: 'GOLEADOR' as const, posicion: 0, titulo: 'Goleador' }];

@@ -53,11 +53,6 @@ describe('parseBackendEnv', () => {
       BILLING_AD_FREE_ENABLED: false,
       BILLING_AD_FREE_PURCHASES_ENABLED: false,
       BILLING_PERIODIC_RECONCILIATION_ENABLED: false,
-      BILLING_EFFECTIVE_ACCESS_MATERIALIZATION_ENABLED: false,
-      BILLING_PAID_ACCESS_SHADOW_ENABLED: false,
-      BILLING_RESOURCE_ACCESS_SHADOW_ENABLED: false,
-      BILLING_RESOURCE_ACCESS_ENFORCEMENT_ENABLED: false,
-      BILLING_PURCHASES_ENABLED: false,
       BILLING_RECONCILIATION_ACTIVE_INTERVAL_MINUTES: 1440,
       BILLING_RECONCILIATION_CRITICAL_INTERVAL_MINUTES: 360,
       BILLING_RECONCILIATION_BATCH_SIZE: 5,
@@ -66,7 +61,6 @@ describe('parseBackendEnv', () => {
       REVENUECAT_WEBHOOK_SIGNATURE_MODE: 'disabled',
       BILLING_SYNC_RATE_LIMIT: 10,
       BILLING_SYNC_RATE_WINDOW_MINUTES: 10,
-      BILLING_GRACE_DAYS: 7,
     });
   });
 
@@ -77,75 +71,10 @@ describe('parseBackendEnv', () => {
     })).toThrow('BILLING_PERIODIC_RECONCILIATION_ENABLED');
   });
 
-  it('only enables effective access materialization with the RevenueCat integration', () => {
-    expect(() => parseBackendEnv({
-      ...validEnv,
-      BILLING_EFFECTIVE_ACCESS_MATERIALIZATION_ENABLED: 'true',
-    })).toThrow('BILLING_EFFECTIVE_ACCESS_MATERIALIZATION_ENABLED');
-  });
-
-  it('only enables paid access shadow resolution with materialization', () => {
-    expect(() => parseBackendEnv({
-      ...validEnv,
-      BILLING_PAID_ACCESS_SHADOW_ENABLED: 'true',
-    })).toThrow('BILLING_PAID_ACCESS_SHADOW_ENABLED');
-  });
-
-  it('only enables resource access shadow resolution with materialization', () => {
-    expect(() => parseBackendEnv({
-      ...validEnv,
-      BILLING_RESOURCE_ACCESS_SHADOW_ENABLED: 'true',
-    })).toThrow('BILLING_RESOURCE_ACCESS_SHADOW_ENABLED');
-  });
-
-  it('only enables resource enforcement after materialization and shadow observation', () => {
-    expect(() => parseBackendEnv({
-      ...validEnv,
-      BILLING_RESOURCE_ACCESS_ENFORCEMENT_ENABLED: 'true',
-    })).toThrow('BILLING_RESOURCE_ACCESS_ENFORCEMENT_ENABLED');
-    expect(() => parseBackendEnv({
-      ...validEnv,
-      BILLING_REVENUECAT_ENABLED: 'true',
-      BILLING_EFFECTIVE_ACCESS_MATERIALIZATION_ENABLED: 'true',
-      BILLING_RESOURCE_ACCESS_ENFORCEMENT_ENABLED: 'true',
-      REVENUECAT_V2_SECRET_API_KEY: 'sk_revenuecat_server_key',
-      REVENUECAT_PROJECT_ID: 'proj_revenuecat',
-      REVENUECAT_WEBHOOK_SECRET: 'w'.repeat(32),
-    })).toThrow('BILLING_RESOURCE_ACCESS_ENFORCEMENT_ENABLED');
-    expect(parseBackendEnv({
-      ...validEnv,
-      BILLING_REVENUECAT_ENABLED: 'true',
-      BILLING_EFFECTIVE_ACCESS_MATERIALIZATION_ENABLED: 'true',
-      BILLING_RESOURCE_ACCESS_SHADOW_ENABLED: 'true',
-      BILLING_RESOURCE_ACCESS_ENFORCEMENT_ENABLED: 'true',
-      REVENUECAT_V2_SECRET_API_KEY: 'sk_revenuecat_server_key',
-      REVENUECAT_PROJECT_ID: 'proj_revenuecat',
-      REVENUECAT_WEBHOOK_SECRET: 'w'.repeat(32),
-    })).toMatchObject({ BILLING_RESOURCE_ACCESS_ENFORCEMENT_ENABLED: true });
-  });
-
-  it('only enables purchases with RevenueCat and effective access materialization', () => {
-    expect(() => parseBackendEnv({
-      ...validEnv,
-      BILLING_PURCHASES_ENABLED: 'true',
-    })).toThrow('BILLING_PURCHASES_ENABLED');
-    expect(() => parseBackendEnv({
-      ...validEnv,
-      BILLING_REVENUECAT_ENABLED: 'true',
-      BILLING_PURCHASES_ENABLED: 'true',
-      REVENUECAT_V2_SECRET_API_KEY: 'sk_revenuecat_server_key',
-      REVENUECAT_PROJECT_ID: 'proj_revenuecat',
-      REVENUECAT_WEBHOOK_SECRET: 'w'.repeat(32),
-    })).toThrow('BILLING_PURCHASES_ENABLED');
-    expect(parseBackendEnv({
-      ...validEnv,
-      BILLING_REVENUECAT_ENABLED: 'true',
-      BILLING_EFFECTIVE_ACCESS_MATERIALIZATION_ENABLED: 'true',
-      BILLING_PURCHASES_ENABLED: 'true',
-      REVENUECAT_V2_SECRET_API_KEY: 'sk_revenuecat_server_key',
-      REVENUECAT_PROJECT_ID: 'proj_revenuecat',
-      REVENUECAT_WEBHOOK_SECRET: 'w'.repeat(32),
-    })).toMatchObject({ BILLING_PURCHASES_ENABLED: true });
+  it('ignores retired capacity flags in older deployments', () => {
+    const config = parseBackendEnv({ ...validEnv, BILLING_PURCHASES_ENABLED: 'true' });
+    expect(config).not.toHaveProperty('BILLING_PURCHASES_ENABLED');
+    expect(config.BILLING_AD_FREE_PURCHASES_ENABLED).toBe(false);
   });
 
   it('parses RevenueCat billing configuration when explicitly enabled', () => {
@@ -162,7 +91,6 @@ describe('parseBackendEnv', () => {
       REVENUECAT_WEBHOOK_RATE_LIMIT: '500',
       BILLING_SYNC_RATE_LIMIT: '12',
       BILLING_SYNC_RATE_WINDOW_MINUTES: '15',
-      BILLING_GRACE_DAYS: '5',
     })).toMatchObject({
       BILLING_REVENUECAT_ENABLED: true,
       REVENUECAT_V2_SECRET_API_KEY: 'sk_revenuecat_server_key',
@@ -175,7 +103,6 @@ describe('parseBackendEnv', () => {
       REVENUECAT_WEBHOOK_RATE_LIMIT: 500,
       BILLING_SYNC_RATE_LIMIT: 12,
       BILLING_SYNC_RATE_WINDOW_MINUTES: 15,
-      BILLING_GRACE_DAYS: 5,
     });
   });
 
