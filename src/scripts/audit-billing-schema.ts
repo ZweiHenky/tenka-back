@@ -30,6 +30,8 @@ async function audit() {
           ARRAY(SELECT conname::text FROM pg_constraint WHERE conrelid=c.oid) AS constraints,
           ARRAY(SELECT DISTINCT conrelid::regclass::text FROM pg_constraint WHERE confrelid=c.oid) AS dependents,
           ARRAY(SELECT tgname::text FROM pg_trigger WHERE tgrelid=c.oid AND NOT tgisinternal) AS triggers,
+          ARRAY(SELECT tgname::text FROM pg_trigger WHERE tgrelid=c.oid AND NOT tgisinternal
+            AND tgenabled NOT IN ('O','A')) AS "inactiveTriggers",
           (SELECT jsonb_object_agg(indexrelname,idx_scan) FROM pg_stat_user_indexes WHERE relid=c.oid) AS scans
         FROM pg_class c WHERE c.relnamespace='public'::regnamespace AND c.relkind='r'
           AND (c.relname ~ '^billing_[a-z_]+$' OR c.relname IN ('free_management_grants','division_capacity_assignments'))
@@ -57,13 +59,21 @@ async function audit() {
         ? await tx.$queryRaw`SELECT "sourceTable", count(*)::int AS rows
           FROM public.billing_capacity_archive GROUP BY 1 ORDER BY 1`
         : null;
-      const [capacity] = await tx.$queryRaw<object[]>`
+      const [capacity] = archive ? await tx.$queryRaw<object[]>`
         SELECT
           (SELECT count(*)::int FROM public.billing_periods WHERE LEAST("effectiveEnd","endedEarlyAt") > now()) AS unexpired,
           (SELECT count(*)::int FROM public.billing_local_graces WHERE status = 'ACTIVE') AS grace,
           (SELECT count(*)::int FROM public.free_management_grants WHERE "convertedToAssignmentId" IS NOT NULL) AS conversions,
           (SELECT count(*)::int FROM public.billing_provider_subscriptions
-            WHERE "storeEnvironment" <> 'SANDBOX' OR "providerStatus" NOT IN ('EXPIRED','REVOKED')) AS unresolved`;
+            WHERE "storeEnvironment" <> 'SANDBOX' OR "providerStatus" NOT IN ('EXPIRED','REVOKED')) AS unresolved` : [null];
+      const [sandbox] = await tx.$queryRaw<object[]>`
+        SELECT count(*) FILTER (WHERE "payloadRedacted" IS NULL AND "payloadPurgedAt" IS NOT NULL)::int AS purged,
+          count(*) FILTER (WHERE upper("payloadRedacted"#>>'{event,environment}') = 'SANDBOX')::int AS sandbox,
+          count(*) FILTER (WHERE upper("payloadRedacted"#>>'{event,environment}') = 'PRODUCTION')::int AS production,
+          count(*) FILTER (WHERE "payloadRedacted"#>>'{event,environment}' IS NULL AND "eventType" = 'TEST')::int AS tests,
+          (SELECT count(*)::int FROM public.free_management_grants WHERE "endReason" = 'PAID_CONVERSION' AND "endedAt" IS NOT NULL) AS converted,
+          (SELECT count(*)::int FROM public.free_management_grants WHERE "endedAt" IS NULL) AS active
+        FROM public.billing_webhook_events`;
       // Solo categorías conocidas: el contenido del webhook proviene de un tercero.
       const deadLetters = await tx.$queryRaw`
         SELECT CASE WHEN "lastError" IN (
@@ -104,7 +114,7 @@ async function audit() {
         ) matches
         WHERE status = 'DEAD_LETTER'
         GROUP BY 1,3,4,5, ROLLUP(category) ORDER BY 7 DESC,1,2,3,4,5`;
-      return { meta, tables, activity, capacity, archive, deadLetters };
+      return { meta, tables, activity, capacity, archive, deadLetters, sandbox };
     }, { isolationLevel: 'RepeatableRead', timeout: 20000 });
   } finally {
     await prisma.$disconnect();

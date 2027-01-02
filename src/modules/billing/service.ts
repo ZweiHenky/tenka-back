@@ -62,7 +62,7 @@ export async function ensureInitialFreeManagementGrant(
   tx: Prisma.TransactionClient,
   userId: string,
   divisionId: string,
-): Promise<'INITIAL_FREE' | 'PAID_EXPIRATION' | null> {
+): Promise<'INITIAL_FREE' | null> {
   const existingAccount = await tx.billingAccount.findUnique({ where: { userId }, select: { id: true } });
   const account = existingAccount ?? await ensureBillingAccount(tx, userId);
   const existing = await tx.freeManagementGrant.findFirst({
@@ -73,28 +73,12 @@ export async function ensureInitialFreeManagementGrant(
 
   const division = await tx.division.findFirst({
     where: { id: divisionId, liga: { userId } },
-    select: { id: true, nombre: true, createdAt: true, liga: { select: { id: true, nombre: true } } },
+    select: { id: true, nombre: true, liga: { select: { id: true, nombre: true } } },
   });
   if (!division) throw new NotFoundError('División');
 
   const divisionCount = await tx.division.count({ where: { liga: { userId } } });
   if (divisionCount !== 1) return null;
-
-  const latestPaidPeriod = await tx.billingPeriod.findFirst({
-    where: { billingAccountId: account.id, source: 'STORE' },
-    orderBy: [{ effectiveStart: 'desc' }, { id: 'desc' }],
-    select: { effectiveEnd: true, endedEarlyAt: true, enforcedAt: true },
-  });
-  let source: 'INITIAL_FREE' | 'PAID_EXPIRATION' = 'INITIAL_FREE';
-  let grantedAt: Date | undefined;
-  if (latestPaidPeriod) {
-    const [{ now }] = await tx.$queryRaw<Array<{ now: Date }>>`SELECT NOW() AS now`;
-    const accessEndedAt = latestPaidPeriod.endedEarlyAt ?? latestPaidPeriod.effectiveEnd;
-    if (!latestPaidPeriod.enforcedAt || latestPaidPeriod.enforcedAt > now
-      || accessEndedAt > now || division.createdAt < accessEndedAt) return null;
-    source = 'PAID_EXPIRATION';
-    grantedAt = now;
-  }
 
   await tx.freeManagementGrant.create({
     data: {
@@ -106,11 +90,10 @@ export async function ensureInitialFreeManagementGrant(
       leagueId: division.liga.id,
       leagueIdSnapshot: division.liga.id,
       leagueNameSnapshot: division.liga.nombre,
-      source,
-      ...(grantedAt ? { grantedAt } : {}),
+      source: 'INITIAL_FREE',
     },
   });
-  return source;
+  return 'INITIAL_FREE';
 }
 
 export async function detachBillingAccount(

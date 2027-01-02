@@ -32,25 +32,9 @@ async function main(): Promise<void> {
       where: { id: billingAccountId },
       select: { userId: true },
     });
-    const periods = await prisma.billingPeriod.findMany({
-      where: { billingAccountId },
-      select: { id: true },
-    });
-    const periodIds = periods.map(({ id }) => id);
-    const [primarySources, materializationAudits, publicState] = await Promise.all([
-      prisma.billingPeriodSource.count({
-        where: { billingPeriodId: { in: periodIds }, isPrimary: true },
-      }),
-      prisma.billingAuditLog.count({
-        where: { action: 'BILLING_PERIOD_MATERIALIZED', targetId: { in: periodIds } },
-      }),
-      account.userId ? getBillingState(account.userId, prisma) : null,
-    ]);
+    const publicState = account.userId ? await getBillingState(account.userId, prisma) : null;
     console.log(
-      `Billing shadow verification: effectivePeriods=${periods.length}`
-      + ` primarySources=${primarySources}`
-      + ` materializationAudits=${materializationAudits}`
-      + ` publicEffectiveAccess=${publicState?.effectiveAccess ?? 'DETACHED'}`
+      `Acceso verificado: publicEffectiveAccess=${publicState?.effectiveAccess ?? 'DETACHED'}`
       + ` publicEffectiveCapacity=${publicState?.effectiveCapacity ?? 0}`
       + ` purchasesEnabled=${publicState?.purchasesEnabled ?? false}.`,
     );

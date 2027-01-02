@@ -18,8 +18,6 @@ export interface FreeFoundationAuditResult {
   missingAccountMultipleDivisions: number;
   singleDivisionWithoutGrant: number;
   singleDivisionWithGrantHistory: number;
-  singleDivisionWithStoreHistory: number;
-  storeWithActiveFreeGrant: number;
   zeroDivisionWithActiveGrant: number;
   canonicalIdentityIssues: number;
   detachedOwnerConflicts: number;
@@ -92,7 +90,6 @@ export async function auditFreeFoundation(
             select: { revenueCatAppUserId: true, kind: true, status: true, retiredAt: true },
           },
           freeGrants: { select: { divisionId: true, endedAt: true } },
-          billingPeriods: { where: { source: 'STORE' }, take: 1, select: { id: true } },
         },
       },
     },
@@ -110,8 +107,6 @@ export async function auditFreeFoundation(
     missingAccountMultipleDivisions: 0,
     singleDivisionWithoutGrant: 0,
     singleDivisionWithGrantHistory: 0,
-    singleDivisionWithStoreHistory: 0,
-    storeWithActiveFreeGrant: 0,
     zeroDivisionWithActiveGrant: 0,
     canonicalIdentityIssues: 0,
     detachedOwnerConflicts: 0,
@@ -131,11 +126,9 @@ export async function auditFreeFoundation(
     result.attachedAccounts += 1;
     if (!canonicalIdentityValid(account)) result.canonicalIdentityIssues += 1;
     const activeGrants = account.freeGrants.filter(({ endedAt }) => endedAt === null);
-    if (account.billingPeriods.length > 0 && activeGrants.length > 0) result.storeWithActiveFreeGrant += 1;
     if (divisionIds.length === 0 && activeGrants.length > 0) result.zeroDivisionWithActiveGrant += 1;
     if (divisionIds.length === 1 && activeGrants.length === 0) {
-      if (account.billingPeriods.length > 0) result.singleDivisionWithStoreHistory += 1;
-      else if (account.freeGrants.length > 0) result.singleDivisionWithGrantHistory += 1;
+      if (account.freeGrants.length > 0) result.singleDivisionWithGrantHistory += 1;
       else result.singleDivisionWithoutGrant += 1;
     }
   }
@@ -167,7 +160,6 @@ export async function reconcileFreeFoundationUserInTransaction(
             select: { revenueCatAppUserId: true, kind: true, status: true, retiredAt: true },
           },
           freeGrants: { where: { endedAt: null }, select: { divisionId: true } },
-          billingPeriods: { where: { source: 'STORE' }, take: 1, select: { id: true } },
         },
       },
     },
@@ -195,16 +187,12 @@ export async function reconcileFreeFoundationUserInTransaction(
         retiredAt: null,
       }],
       freeGrants: [],
-      billingPeriods: [],
     };
   } else {
     await acquireBillingAccountLock(tx, account.id);
   }
 
   if (!canonicalIdentityValid(account)) throw new FoundationBlockedError('CANONICAL_IDENTITY_INVALID');
-  if (account.billingPeriods.length > 0 && account.freeGrants.length > 0) {
-    throw new FoundationBlockedError('FREE_GRANT_CONFLICT');
-  }
   if (divisions.length === 0 && account.freeGrants.length > 0) {
     throw new FoundationBlockedError('FREE_GRANT_CONFLICT');
   }
@@ -230,7 +218,6 @@ export async function reconcileFreeFoundationUserInTransaction(
           accountCreated,
           identityCreated: accountCreated,
           grantCreated,
-          storeHistory: account.billingPeriods.length > 0,
         } satisfies Prisma.InputJsonObject,
       },
     });

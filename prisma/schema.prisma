@@ -208,30 +208,6 @@ enum BillingReconciliationJobStatus {
   RETRY
 }
 
-enum BillingPeriodOrigin {
-  STORE
-}
-
-enum BillingPeriodEndReason {
-  SUPERSEDED
-  REFUND
-  REVOCATION
-  CHARGEBACK
-  FRAUD
-  PROVIDER_CORRECTION
-}
-
-enum BillingLocalGraceStatus {
-  ACTIVE
-  RECOVERED
-  EXPIRED
-  TERMINATED
-}
-
-enum BillingLocalGraceReason {
-  BILLING_FAILURE
-}
-
 enum BillingAuditAction {
   WEBHOOK_QUEUE_VIEWED
   WEBHOOK_EVENT_VIEWED
@@ -348,9 +324,7 @@ model BillingAccount {
   providerSubscriptionChains BillingProviderSubscriptionChain[]
   billingTransactions BillingTransaction[]
   providerPeriods BillingProviderPeriod[]
-  billingPeriods BillingPeriod[]
   periodicReconciliation BillingRevenueCatReconciliation?
-  localGraces BillingLocalGrace[]
   adFreeCoverage BillingAdFreeCoverage[]
   adFreeAttempts BillingAdFreeAttempt[]
 
@@ -452,18 +426,12 @@ model FreeManagementGrant {
   grantedAt                     DateTime                     @default(now())
   endedAt                       DateTime?
   endReason                     FreeManagementGrantEndReason?
-  convertedToBillingPeriodId    String?
-  convertedToAssignmentId       String?
-  sourceLocalGraceId            String?                      @unique(map: "free_management_grants_source_local_grace_key")
   createdAt                     DateTime                     @default(now())
 
   user           User?           @relation(fields: [userId], references: [id], onDelete: SetNull)
   billingAccount BillingAccount? @relation(fields: [billingAccountId], references: [id], onDelete: SetNull)
   division       Division?       @relation(fields: [divisionId], references: [id], onDelete: SetNull)
   league         Liga?           @relation(fields: [leagueId], references: [id], onDelete: SetNull)
-  convertedToBillingPeriod BillingPeriod? @relation(fields: [convertedToBillingPeriodId], references: [id], onDelete: Restrict, map: "free_grants_converted_period_fkey")
-  convertedToAssignment BillingCapacityArchive? @relation(fields: [convertedToAssignmentId], references: [assignmentId], onDelete: Restrict, onUpdate: Restrict, map: "free_grants_converted_assignment_fkey") @ignore
-  sourceLocalGrace BillingLocalGrace? @relation(fields: [sourceLocalGraceId], references: [id], onDelete: Restrict, map: "free_management_grants_source_local_grace_fkey")
 
   @@index([userId, endedAt])
   @@index([billingAccountId, endedAt])
@@ -711,8 +679,6 @@ model BillingProviderPeriod {
   transaction   BillingTransaction?         @relation(fields: [billingTransactionId], references: [id], onDelete: Restrict)
   supersedes    BillingProviderPeriod?       @relation("BillingProviderPeriodRevision", fields: [supersedesProviderPeriodId], references: [id], onDelete: Restrict)
   supersededBy  BillingProviderPeriod[]      @relation("BillingProviderPeriodRevision")
-  primaryForBillingPeriods BillingPeriod[]   @relation("BillingPeriodPrimaryProvider")
-  effectivePeriodSources BillingPeriodSource[]
 
   @@unique([providerSubscriptionId, dedupeKey])
   @@unique([providerSubscriptionId, providerPeriodKey, revision])
@@ -720,100 +686,6 @@ model BillingProviderPeriod {
   @@index([billingTransactionId])
   @@index([supersedesProviderPeriodId])
   @@map("billing_provider_periods")
-}
-
-model BillingPeriod {
-  id                       String                 @id @default(cuid())
-  billingAccountId         String
-  source                   BillingPeriodOrigin    @default(STORE)
-  materializationKey       String
-  logicalProductIdSnapshot String
-  capacityAtStart          Int
-  billingIntervalAtStart   BillingInterval
-  effectiveStart           DateTime               @db.Timestamptz(3)
-  effectiveEnd             DateTime               @db.Timestamptz(3)
-  providerStartedAt        DateTime?              @db.Timestamptz(3)
-  primaryProviderPeriodId  String
-  renewalOfPeriodId        String?
-  endedEarlyAt             DateTime?              @db.Timestamptz(3)
-  endReason                BillingPeriodEndReason?
-  replacedByPeriodId       String?
-  providerEndedAt          DateTime?              @db.Timestamptz(3)
-  enforcedAt               DateTime?              @db.Timestamptz(3)
-  createdAt                DateTime               @default(now())
-
-  billingAccount BillingAccount       @relation(fields: [billingAccountId], references: [id], onDelete: Restrict, map: "billing_periods_account_fkey")
-  primaryProviderPeriod BillingProviderPeriod @relation("BillingPeriodPrimaryProvider", fields: [primaryProviderPeriodId], references: [id], onDelete: Restrict, map: "billing_periods_primary_provider_fkey")
-  renewalOf BillingPeriod?             @relation("BillingPeriodRenewal", fields: [renewalOfPeriodId], references: [id], onDelete: Restrict, map: "billing_periods_renewal_fkey")
-  renewals BillingPeriod[]             @relation("BillingPeriodRenewal")
-  replacedBy BillingPeriod?            @relation("BillingPeriodReplacement", fields: [replacedByPeriodId], references: [id], onDelete: Restrict, map: "billing_periods_replacement_fkey")
-  replaces BillingPeriod[]             @relation("BillingPeriodReplacement")
-  providerSources BillingPeriodSource[]
-  convertedFreeGrants FreeManagementGrant[]
-  sourceForLocalGrace BillingLocalGrace? @relation("BillingLocalGraceSourcePeriod")
-  recoveryForLocalGrace BillingLocalGrace? @relation("BillingLocalGraceRecoveryPeriod")
-
-  @@unique([billingAccountId, materializationKey], map: "billing_periods_account_materialization_key")
-  @@index([billingAccountId, effectiveStart, effectiveEnd], map: "billing_periods_account_window_idx")
-  @@index([primaryProviderPeriodId], map: "billing_periods_primary_provider_idx")
-  @@index([renewalOfPeriodId], map: "billing_periods_renewal_idx")
-  @@index([replacedByPeriodId], map: "billing_periods_replacement_idx")
-  @@map("billing_periods")
-}
-
-model BillingLocalGrace {
-  id                      String                  @id @default(cuid())
-  billingAccountId        String
-  incidentKey             String
-  status                  BillingLocalGraceStatus @default(ACTIVE)
-  reason                  BillingLocalGraceReason
-  sourceBillingPeriodId   String                  @unique(map: "billing_local_graces_source_period_key")
-  recoveryBillingPeriodId String?                 @unique(map: "billing_local_graces_recovery_period_key")
-  startedAt               DateTime                @db.Timestamptz(3)
-  endsAt                  DateTime                @db.Timestamptz(3)
-  recoveredAt             DateTime?               @db.Timestamptz(3)
-  expiredAt               DateTime?               @db.Timestamptz(3)
-  terminatedAt            DateTime?               @db.Timestamptz(3)
-  createdAt               DateTime                @default(now())
-
-  billingAccount BillingAccount @relation(fields: [billingAccountId], references: [id], onDelete: Restrict, map: "billing_local_graces_account_fkey")
-  sourceBillingPeriod BillingPeriod @relation("BillingLocalGraceSourcePeriod", fields: [sourceBillingPeriodId], references: [id], onDelete: Restrict, map: "billing_local_graces_source_period_fkey")
-  recoveryBillingPeriod BillingPeriod? @relation("BillingLocalGraceRecoveryPeriod", fields: [recoveryBillingPeriodId], references: [id], onDelete: Restrict, map: "billing_local_graces_recovery_period_fkey")
-  freeManagementGrant FreeManagementGrant?
-
-  @@unique([billingAccountId, incidentKey], map: "billing_local_graces_account_incident_key")
-  @@index([billingAccountId, status], map: "billing_local_graces_account_status_idx")
-  @@index([status, endsAt], map: "billing_local_graces_status_ends_idx")
-  @@map("billing_local_graces")
-}
-
-model BillingPeriodSource {
-  id                      String   @id @default(cuid())
-  billingPeriodId         String
-  billingProviderPeriodId String
-  isPrimary               Boolean  @default(false)
-  linkedAt                DateTime @default(now())
-
-  billingPeriod BillingPeriod         @relation(fields: [billingPeriodId], references: [id], onDelete: Restrict, map: "billing_period_sources_period_fkey")
-  providerPeriod BillingProviderPeriod @relation(fields: [billingProviderPeriodId], references: [id], onDelete: Restrict, map: "billing_period_sources_provider_fkey")
-
-  @@unique([billingPeriodId, billingProviderPeriodId], map: "billing_period_sources_period_provider_key")
-  @@index([billingProviderPeriodId], map: "billing_period_sources_provider_idx")
-  @@map("billing_period_sources")
-}
-
-/// Archivo privado e inmutable. Solo se consulta mediante auditorías agregadas.
-model BillingCapacityArchive {
-  sourceTable String
-  sourceId String
-  assignmentId String? @unique
-  payload Json
-  archivedAt DateTime @default(now()) @db.Timestamptz(3)
-  convertedFreeGrants FreeManagementGrant[]
-
-  @@id([sourceTable, sourceId])
-  @@map("billing_capacity_archive")
-  @@ignore
 }
 
 model Account {

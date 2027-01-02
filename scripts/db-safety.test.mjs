@@ -10,7 +10,6 @@ import {
   databaseIdentity,
   resolveBillingCatalogPromotion,
   resolveDevelopmentScriptDatabase,
-  resolvePreviewFreeGrantRepair,
   resolvePrismaCommand,
 } from './db-safety.mjs'
 import { resolveDevelopmentScriptOptions } from './development-script-policy.mjs'
@@ -315,44 +314,6 @@ test('billing catalog promotion fails closed across preview and production', () 
   )
 })
 
-test('preview free grant repair requires one explicit account and staging context', () => {
-  const options = [
-    '--billing-account-id=billing_account01',
-    '--confirm=preview-post-expiration-free-grant-repair',
-  ]
-  const resolved = resolvePreviewFreeGrantRepair(options, previewEnv)
-  assert.equal(resolved.billingAccountId, 'billing_account01')
-  assert.deepEqual(resolved.childArgs, options)
-  assert.throws(
-    () => resolvePreviewFreeGrantRepair(options, productionEnv),
-    /requires APP_ENV=preview and DB_TARGET=preview/,
-  )
-  assert.throws(
-    () => resolvePreviewFreeGrantRepair(options, { ...previewEnv, RAILWAY_ENVIRONMENT_NAME: 'production' }),
-    /Railway staging environment/,
-  )
-  assert.throws(
-    () => resolvePreviewFreeGrantRepair(options.slice(1), previewEnv),
-    /exactly one billing account/,
-  )
-})
-
-test('preview free grant repair dry-run opens no database connection', () => {
-  const result = spawnSync(
-    process.execPath,
-    [
-      fileURLToPath(new URL('./preview-free-grant-repair-script.mjs', import.meta.url)),
-      '--billing-account-id=billing_account01',
-      '--confirm=preview-post-expiration-free-grant-repair',
-      '--dry-run',
-    ],
-    { cwd: process.cwd(), env: { ...process.env, ...previewEnv }, encoding: 'utf8' },
-  )
-  assert.equal(result.status, 0, result.stderr)
-  assert.match(result.stdout, /No database connection was opened/)
-  assert.doesNotMatch(result.stdout, /Running protected/)
-})
-
 test('billing catalog promotion rejects altered manifests, confirmations, URLs, and options', () => {
   const previewOptions = catalogOptions('load', 'preview')
   assert.throws(
@@ -479,7 +440,7 @@ test('RevenueCat sandbox reconciliation validation never echoes a rejected accou
 })
 
 test('retired capacity cohort commands cannot reach the database', () => {
-  for (const name of ['audit-billing-migration-candidates', 'validate-billing-migration', 'prepare-billing-migration', 'create-legacy-billing-migration-candidate']) {
+  for (const name of ['repair-post-expiration-free-grant', 'audit-billing-migration-candidates', 'validate-billing-migration', 'prepare-billing-migration', 'create-legacy-billing-migration-candidate']) {
     const result = spawnSync(process.execPath, [
       fileURLToPath(new URL('./development-script.mjs', import.meta.url)), name, '--dry-run',
     ], { encoding: 'utf8', env: developmentEnv })

@@ -4,16 +4,11 @@ import { ensureBillingAccount } from './service';
 import { truncateIntegrationBillingData } from '../../test/integration/cleanup';
 import { divisionService } from '../division/service';
 import { ligaService } from '../liga/service';
-import { repairPostExpirationFreeGrant } from './postExpirationFreeGrantRepair';
 
 const USER_ID = 'it-billing-effective-access-user';
 const DOMAIN_PREFIX = 'it-billing-effective-access';
 const DIVISION_IDS_FOR_TEST = ['a', 'b', 'c'].map((suffix) => `${DOMAIN_PREFIX}-division-${suffix}`);
 const FOREIGN_USER_ID = `${DOMAIN_PREFIX}-foreign-user`;
-const DAY_MS = 24 * 60 * 60 * 1000;
-const TEST_NOW = Date.now();
-const HISTORICAL_PERIOD_START = new Date(TEST_NOW - 90 * DAY_MS);
-const HISTORICAL_PERIOD_END = new Date(TEST_NOW - 60 * DAY_MS);
 async function cleanup() {
   await prisma.$transaction(async (tx) => {
     await truncateIntegrationBillingData(tx);
@@ -64,84 +59,7 @@ async function createDivisions() {
   }
 }
 
-async function createExpiredHistoricalPeriod(billingAccountId: string) {
-  const chain = await prisma.billingProviderSubscriptionChain.create({
-    data: {
-      billingAccountId, store: 'GOOGLE',
-      providerChainReference: 'it-effective-access-expired-chain',
-    },
-  });
-  const subscription = await prisma.billingProviderSubscription.create({
-    data: {
-      providerSubscriptionChainId: chain.id, store: 'GOOGLE', storeEnvironment: 'SANDBOX',
-      providerSubscriptionKey: 'it-effective-access-expired-subscription', providerStatus: 'EXPIRED',
-      providerStatusUpdatedAt: HISTORICAL_PERIOD_END, entitlementActive: false,
-      providerAccessEndsAt: HISTORICAL_PERIOD_END, willRenew: false,
-      currentLogicalProductId: 'tenka_capacity_2', currentStoreProductId: 'tenka_capacity_2',
-      currentBasePlanId: 'monthly', currentCapacity: 2, currentBillingInterval: 'MONTHLY',
-      ownershipType: 'PURCHASED',
-    },
-  });
-  const transaction = await prisma.billingTransaction.create({
-    data: {
-      billingAccountId, providerSubscriptionId: subscription.id, store: 'GOOGLE', storeEnvironment: 'SANDBOX',
-      providerTransactionId: 'GPA.it-effective-access-expired', eventType: 'INITIAL_PURCHASE',
-      logicalProductId: 'tenka_capacity_2', storeProductId: 'tenka_capacity_2', basePlanId: 'monthly',
-      capacity: 2, billingInterval: 'MONTHLY', purchasedAt: HISTORICAL_PERIOD_START,
-    },
-  });
-  const providerPeriod = await prisma.billingProviderPeriod.create({
-    data: {
-      billingAccountId, providerSubscriptionId: subscription.id, billingTransactionId: transaction.id,
-      store: 'GOOGLE', storeEnvironment: 'SANDBOX', providerPeriodKey: 'it-effective-access-expired-period',
-      dedupeKey: 'it-effective-access-expired-period', logicalProductId: 'tenka_capacity_2',
-      storeProductId: 'tenka_capacity_2', basePlanId: 'monthly', capacity: 2, billingInterval: 'MONTHLY',
-      providerPeriodStart: HISTORICAL_PERIOD_START,
-      providerPeriodEnd: HISTORICAL_PERIOD_END, providerStatus: 'EXPIRED', entitlementActive: false,
-    },
-  });
-  return prisma.billingPeriod.create({
-    data: {
-      billingAccountId, materializationKey: 'it-effective-access-expired-materialization',
-      logicalProductIdSnapshot: 'tenka_capacity_2', capacityAtStart: 2, billingIntervalAtStart: 'MONTHLY',
-      effectiveStart: HISTORICAL_PERIOD_START, effectiveEnd: HISTORICAL_PERIOD_END,
-      providerStartedAt: HISTORICAL_PERIOD_START, primaryProviderPeriodId: providerPeriod.id,
-      enforcedAt: HISTORICAL_PERIOD_START,
-      providerSources: { create: { billingProviderPeriodId: providerPeriod.id, isPrimary: true } },
-    },
-  });
-}
-
 describe('league plan access after capacity retirement', () => {
-  test('repairs an existing first division after unassigned paid expiration idempotently', async () => {
-    const { account } = await setup();
-    await createExpiredHistoricalPeriod(account.id);
-    await createDivisions();
-    await prisma.division.deleteMany({
-      where: { id: { in: [`${DOMAIN_PREFIX}-division-b`, `${DOMAIN_PREFIX}-division-c`] } },
-    });
-
-    await expect(repairPostExpirationFreeGrant(prisma, account.id)).resolves.toEqual({ status: 'REPAIRED' });
-    await expect(repairPostExpirationFreeGrant(prisma, account.id)).resolves.toEqual({
-      status: 'UNCHANGED', reason: 'GRANT_EXISTS',
-    });
-    await expect(prisma.freeManagementGrant.findMany({ where: { billingAccountId: account.id } }))
-      .resolves.toEqual([
-        expect.objectContaining({
-          source: 'PAID_EXPIRATION',
-          divisionId: `${DOMAIN_PREFIX}-division-a`,
-          endedAt: null,
-        }),
-      ]);
-    await expect(prisma.billingAuditLog.count({
-      where: {
-        targetType: 'BillingAccount',
-        targetId: account.id,
-        reason: 'POST_EXPIRATION_FIRST_DIVISION',
-      },
-    })).resolves.toBe(1);
-  }, 45_000);
-
   test('rejects a second league and fourth free division while keeping existing divisions editable', async () => {
     await setup();
     await createDivisions();
@@ -163,7 +81,6 @@ describe('league plan access after capacity retirement', () => {
     await expect(divisionService.update(`${DOMAIN_PREFIX}-division-c`, { nombre: 'Tercera editable sin pago' }, actor))
       .resolves.toMatchObject({ nombre: 'Tercera editable sin pago' });
     expect(await prisma.division.count({ where: { liga: { userId: USER_ID } } })).toBe(3);
-    expect(await prisma.billingPeriod.count({ where: { billingAccount: { userId: USER_ID } } })).toBe(0);
     expect(await prisma.freeManagementGrant.count({ where: { userId: USER_ID } })).toBe(0);
   }, 45_000);
 

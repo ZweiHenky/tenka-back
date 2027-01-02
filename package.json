@@ -26,7 +26,6 @@
     "db:script:recheck-development-ad-free": "node scripts/development-script.mjs recheck-development-ad-free",
     "db:script:audit-billing-free-foundation": "node scripts/development-script.mjs audit-billing-free-foundation",
     "db:script:reconcile-billing-free-foundation": "node scripts/development-script.mjs reconcile-billing-free-foundation",
-    "db:script:repair-post-expiration-free-grant:preview": "node scripts/preview-free-grant-repair-script.mjs",
     "db:script:audit-billing-operational-control": "node scripts/development-script.mjs audit-billing-operational-control",
     "test": "vitest run",
     "test:integration": "vitest run --config vitest.integration.config.ts",

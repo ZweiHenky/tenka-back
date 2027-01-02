@@ -28,7 +28,6 @@ describe('billing free foundation reconciliation', () => {
               revenueCatAppUserId: 'billing-private', kind: 'CANONICAL', status: 'ACTIVE', retiredAt: null,
             }],
             freeGrants: [],
-            billingPeriods: [],
           },
         },
       ]) },

@@ -105,13 +105,11 @@ describe('billing free foundation', () => {
     const tx = {
       billingAccount: { findUnique: vi.fn().mockResolvedValue({ id: 'billing-1' }) },
       freeManagementGrant: { findFirst: vi.fn().mockResolvedValue(null), create },
-      billingPeriod: { findFirst: vi.fn().mockResolvedValue(null) },
       division: {
         count: vi.fn().mockResolvedValue(1),
         findFirst: vi.fn().mockResolvedValue({
           id: 'division-1',
           nombre: 'Primera',
-          createdAt: new Date('2026-09-01T12:00:00.000Z'),
           liga: { id: 'league-1', nombre: 'Liga Centro' },
         }),
       },
@@ -131,12 +129,21 @@ describe('billing free foundation', () => {
     } });
   });
 
+  it('keeps existing grants after retirement without creating another one', async () => {
+    const create = vi.fn();
+    const tx = {
+      billingAccount: { findUnique: vi.fn().mockResolvedValue({ id: 'billing-1' }) },
+      freeManagementGrant: { findFirst: vi.fn().mockResolvedValue({ id: 'grant-1' }), create },
+    };
+    await expect(ensureInitialFreeManagementGrant(tx as never, 'user-1', 'division-1')).resolves.toBeNull();
+    expect(create).not.toHaveBeenCalled();
+  });
+
   it('does not infer a free grant when the account already has multiple divisions', async () => {
     const create = vi.fn();
     const tx = {
       billingAccount: { findUnique: vi.fn().mockResolvedValue({ id: 'billing-1' }) },
       freeManagementGrant: { findFirst: vi.fn().mockResolvedValue(null), create },
-      billingPeriod: { findFirst: vi.fn().mockResolvedValue(null) },
       division: {
         count: vi.fn().mockResolvedValue(2),
         findFirst: vi.fn().mockResolvedValue({ id: 'division-2', nombre: 'Segunda', liga: { id: 'league-1', nombre: 'Liga' } }),
@@ -144,83 +151,6 @@ describe('billing free foundation', () => {
     } as any;
 
     await ensureInitialFreeManagementGrant(tx, 'user-1', 'division-2');
-    expect(create).not.toHaveBeenCalled();
-  });
-
-  it('materializes the first post-expiration division as a paid-expiration grant', async () => {
-    const create = vi.fn();
-    const now = new Date('2026-10-06T12:00:00.000Z');
-    const tx = {
-      $queryRaw: vi.fn().mockResolvedValue([{ now }]),
-      billingAccount: { findUnique: vi.fn().mockResolvedValue({ id: 'billing-1' }) },
-      freeManagementGrant: { findFirst: vi.fn().mockResolvedValue(null), create },
-      billingPeriod: { findFirst: vi.fn().mockResolvedValue({
-        effectiveEnd: new Date('2026-10-05T12:00:00.000Z'),
-        endedEarlyAt: null,
-        enforcedAt: new Date('2026-09-05T12:00:00.000Z'),
-      }) },
-      division: {
-        count: vi.fn().mockResolvedValue(1),
-        findFirst: vi.fn().mockResolvedValue({
-          id: 'division-2', nombre: 'Nueva', createdAt: now, liga: { id: 'league-1', nombre: 'Liga' },
-        }),
-      },
-    } as any;
-
-    await expect(ensureInitialFreeManagementGrant(tx, 'user-1', 'division-2'))
-      .resolves.toBe('PAID_EXPIRATION');
-
-    expect(create).toHaveBeenCalledWith({ data: expect.objectContaining({
-      divisionId: 'division-2', source: 'PAID_EXPIRATION', grantedAt: now,
-    }) });
-  });
-
-  it('does not create a late free grant while paid access is current', async () => {
-    const create = vi.fn();
-    const tx = {
-      $queryRaw: vi.fn().mockResolvedValue([{ now: new Date('2026-10-01T00:00:00Z') }]),
-      billingAccount: { findUnique: vi.fn().mockResolvedValue({ id: 'billing-1' }) },
-      freeManagementGrant: { findFirst: vi.fn().mockResolvedValue(null), create },
-      billingPeriod: { findFirst: vi.fn().mockResolvedValue({
-        effectiveEnd: new Date('2026-11-05T12:00:00.000Z'),
-        endedEarlyAt: null,
-        enforcedAt: new Date('2026-09-05T12:00:00.000Z'),
-      }) },
-      division: {
-        count: vi.fn().mockResolvedValue(1),
-        findFirst: vi.fn().mockResolvedValue({
-          id: 'division-2', nombre: 'Nueva', createdAt: new Date(), liga: { id: 'league-1', nombre: 'Liga' },
-        }),
-      },
-    } as any;
-
-    await expect(ensureInitialFreeManagementGrant(tx, 'user-1', 'division-2')).resolves.toBeNull();
-    expect(create).not.toHaveBeenCalled();
-  });
-
-  it('does not infer a paid-expiration grant for a division that predates expiration', async () => {
-    const create = vi.fn();
-    const now = new Date('2026-10-06T12:00:00.000Z');
-    const tx = {
-      $queryRaw: vi.fn().mockResolvedValue([{ now }]),
-      billingAccount: { findUnique: vi.fn().mockResolvedValue({ id: 'billing-1' }) },
-      freeManagementGrant: { findFirst: vi.fn().mockResolvedValue(null), create },
-      billingPeriod: { findFirst: vi.fn().mockResolvedValue({
-        effectiveEnd: new Date('2026-10-05T12:00:00.000Z'),
-        endedEarlyAt: null,
-        enforcedAt: new Date('2026-09-05T12:00:00.000Z'),
-      }) },
-      division: {
-        count: vi.fn().mockResolvedValue(1),
-        findFirst: vi.fn().mockResolvedValue({
-          id: 'division-2', nombre: 'Anterior',
-          createdAt: new Date('2026-10-01T12:00:00.000Z'),
-          liga: { id: 'league-1', nombre: 'Liga' },
-        }),
-      },
-    } as any;
-
-    await expect(ensureInitialFreeManagementGrant(tx, 'user-1', 'division-2')).resolves.toBeNull();
     expect(create).not.toHaveBeenCalled();
   });
 

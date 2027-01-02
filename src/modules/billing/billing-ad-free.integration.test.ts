@@ -41,7 +41,6 @@ describe('ad-free persisted coverage', () => {
     Object.assign(expired.subscriptions[0], { status: 'expired', givesAccess: false });
     await persistAdFreeSnapshot(account.id, expired);
     await expect(getAdFreeCoverageForOwner(userId)).resolves.toEqual({ adsSuppressed: false, validUntil: null });
-    expect(await prisma.billingPeriod.count({ where: { billingAccountId: account.id } })).toBe(0);
     expect(await prisma.freeManagementGrant.count({ where: { userId } })).toBe(0);
   }, 45_000);
 });
