@@ -64,7 +64,47 @@ async function audit() {
           (SELECT count(*)::int FROM public.free_management_grants WHERE "convertedToAssignmentId" IS NOT NULL) AS conversions,
           (SELECT count(*)::int FROM public.billing_provider_subscriptions
             WHERE "storeEnvironment" <> 'SANDBOX' OR "providerStatus" NOT IN ('EXPIRED','REVOKED')) AS unresolved`;
-      return { meta, tables, activity, capacity, archive };
+      // Solo categorías conocidas: el contenido del webhook proviene de un tercero.
+      const deadLetters = await tx.$queryRaw`
+        SELECT CASE WHEN "lastError" IN (
+          'quarantine_expired','attempts_exhausted','identity_unresolved','identity_conflict',
+          'unsupported_store','environment_mismatch','invalid_test_event','internal_error',
+          'account_reconciliation_in_progress','invalid_redacted_payload','billing_ownership_conflict',
+          'billing_chain_conflict','billing_transaction_conflict','billing_reconciliation_failed',
+          'billing_catalog_unavailable','billing_evidence_conflict'
+        ) THEN "lastError" ELSE 'other' END AS reason,
+        COALESCE(category, 'TOTAL') AS event,
+        CASE WHEN e->>'environment' IN ('SANDBOX','PRODUCTION') THEN e->>'environment' ELSE 'UNKNOWN' END AS environment,
+        CASE WHEN e->>'store' IN ('PLAY_STORE','GOOGLE_PLAY','APP_STORE','TEST_STORE') THEN e->>'store' ELSE 'UNKNOWN' END AS store,
+        CASE WHEN matches.candidates = 0 THEN 'MISSING'
+          WHEN matches.accounts > 1 THEN 'CONFLICT'
+          WHEN matches.accounts = 1 THEN 'MATCHED'
+          WHEN matches.direct THEN 'ACCOUNT_WITHOUT_IDENTITY'
+          ELSE 'UNRESOLVED' END AS "identityNow",
+        count(DISTINCT e->>'appUserId')::int AS "distinctAppUsers",
+        count(*)::int AS rows, min(attempts) AS "minAttempts", max(attempts) AS "maxAttempts",
+        sum("replayCount")::int AS replays, min("receivedAt") AS first, max("receivedAt") AS last
+        FROM public.billing_webhook_events
+        CROSS JOIN LATERAL (
+          SELECT "payloadRedacted"->'event' AS e,
+            CASE WHEN "eventType" IN ('TEST','INITIAL_PURCHASE','RENEWAL','EXPIRATION','CANCELLATION',
+              'UNCANCELLATION','TRANSFER','BILLING_ISSUE','PRODUCT_CHANGE','SUBSCRIPTION_PAUSED')
+              THEN "eventType" ELSE 'OTHER' END AS category
+        ) payload
+        CROSS JOIN LATERAL (
+          SELECT count(c.value) AS candidates, count(DISTINCT p."billingAccountId") AS accounts,
+            bool_or(a.id IS NOT NULL) AS direct
+          FROM (
+            SELECT e->>'appUserId' AS value UNION SELECT e->>'originalAppUserId'
+            UNION SELECT jsonb_array_elements_text(
+              CASE WHEN jsonb_typeof(e->'aliases') = 'array' THEN e->'aliases' ELSE '[]'::jsonb END)
+          ) c
+          LEFT JOIN public.billing_provider_identities p ON p."revenueCatAppUserId" = c.value
+          LEFT JOIN public.billing_accounts a ON a.id = c.value
+        ) matches
+        WHERE status = 'DEAD_LETTER'
+        GROUP BY 1,3,4,5, ROLLUP(category) ORDER BY 7 DESC,1,2,3,4,5`;
+      return { meta, tables, activity, capacity, archive, deadLetters };
     }, { isolationLevel: 'RepeatableRead', timeout: 20000 });
   } finally {
     await prisma.$disconnect();
