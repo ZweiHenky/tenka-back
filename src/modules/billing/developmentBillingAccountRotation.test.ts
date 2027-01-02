@@ -29,7 +29,7 @@ describe('development billing account rotation', () => {
 
   it('detaches history and creates a new canonical account for a clean owner', async () => {
     const { client } = clientFor({
-      userId: 'user-1', migrationAccess: null, user: { rol: 'LIGA', ligas: [] },
+      userId: 'user-1', user: { rol: 'LIGA', ligas: [] },
     });
     await expect(rotateCleanDevelopmentBillingAccount('billing_original_account', client))
       .resolves.toEqual({ billingAccountId: 'billing_replacement_account' });
@@ -41,7 +41,7 @@ describe('development billing account rotation', () => {
 
   it('does not rotate an owner with functional league data', async () => {
     const { client } = clientFor({
-      userId: 'user-1', migrationAccess: null, user: { rol: 'LIGA', ligas: [{ id: 'league-1' }] },
+      userId: 'user-1', user: { rol: 'LIGA', ligas: [{ id: 'league-1' }] },
     });
     await expect(rotateCleanDevelopmentBillingAccount('billing_original_account', client))
       .rejects.toThrow('functional league data');

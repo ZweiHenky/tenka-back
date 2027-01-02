@@ -9,7 +9,7 @@ import { runInTransaction } from '../../utils/transaction';
 import { acquireLeagueScheduleLock } from '../../utils/leagueScheduleLock';
 import { signalBackgroundJob } from '../../workers/jobSignals';
 import { acquireAccountQuotaLock, assertAccountQuotaDelta } from '../../utils/accountQuota';
-import { assertMigrationAllowsResourceCreation, closeFreeManagementGrantForDeletedResource } from '../billing/service';
+import { closeFreeManagementGrantForDeletedResource } from '../billing/service';
 import { observeResourceAccessShadowInTransaction } from '../billing/resourceAccessShadow';
 import { getAdFreeCoverageForOwner } from '../billing/adFreeService';
 import { leaguePlanAccess, recordCreatedLeague } from '../billing/leaguePlan';
@@ -162,7 +162,6 @@ export const ligaService = {
       }));
       return await runInTransaction(async (tx) => {
         await acquireAccountQuotaLock(tx, actor.id);
-        await assertMigrationAllowsResourceCreation(tx, actor.id);
         await assertAccountQuotaDelta(tx, actor.id, { leagues: 1 });
         const location = await tx.ubicacion.findUnique({ where: { id: data.ubicacionId }, select: { timeZone: true } });
         if (!location) throw new NotFoundError('Ubicación');

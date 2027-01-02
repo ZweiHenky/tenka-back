@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { env } from '../../config/env';
 import { prisma } from '../../config/database';
 import { logger } from '../../config/logger';
@@ -8,7 +8,6 @@ import { configureRawQuerySchema } from '../../utils/rawDatabaseSchema';
 import { CAPACITY_BILLING_ENABLED } from '../../utils/managementLimits';
 import { assertDevelopmentScriptContext } from '../../utils/developmentDatabase';
 import type { BillingOperationalControlInput } from './operationalControlValidator';
-import { signalBackgroundJob } from '../../workers/jobSignals';
 
 function currentBillingEnvironment(): BillingEnvironment {
   return env.APP_ENV === 'production' ? 'PRODUCTION' : 'PREVIEW';
@@ -177,73 +176,6 @@ export async function setAdminBillingOperationalControl(input: {
       },
     });
     if (updated.count !== 1) throw new ConflictError('El control operacional cambió durante la actualización');
-    if (control.mode === 'ENABLED' && input.control.mode !== 'ENABLED') {
-      const pause = await tx.billingOperationalPause.create({
-        data: {
-          id: randomUUID(), environment, startedAt: now,
-          startedByAdminId: input.actor.userId, reason: input.control.reason,
-        },
-      });
-      await tx.billingAuditLog.create({
-        data: {
-          action: 'BILLING_MIGRATION_PAUSE_OPENED', actorType: 'USER',
-          actorUserId: input.actor.userId, actorUserIdSnapshot: input.actor.userId,
-          targetType: 'BILLING_OPERATIONAL_PAUSE', targetId: pause.id,
-          requestId: input.actor.requestId, reason: input.control.reason,
-          metadataRedacted: { environment },
-        },
-      });
-    }
-    if (control.mode !== 'ENABLED' && input.control.mode === 'ENABLED') {
-      const pause = await tx.billingOperationalPause.findFirst({
-        where: { environment, endedAt: null }, orderBy: { startedAt: 'asc' },
-      });
-      if (pause) {
-        const extensionMilliseconds = Math.max(0, now.getTime() - pause.startedAt.getTime());
-        const extensionSeconds = Math.ceil(extensionMilliseconds / 1_000);
-        const migrations = extensionMilliseconds > 0
-          ? await tx.billingMigrationAccess.findMany({
-            where: {
-              status: { in: ['SELECTION_REQUIRED', 'SELECTED', 'PURCHASED'] },
-              deadline: { gt: pause.startedAt },
-            },
-            select: { id: true, deadline: true, activatedAt: true },
-          })
-          : [];
-        for (const migration of migrations) {
-          if (!migration.deadline || !migration.activatedAt) continue;
-          const intersectionStart = Math.max(pause.startedAt.getTime(), migration.activatedAt.getTime());
-          const migrationExtensionMilliseconds = Math.max(0, now.getTime() - intersectionStart);
-          if (migrationExtensionMilliseconds === 0) continue;
-          const migrationExtensionSeconds = Math.ceil(migrationExtensionMilliseconds / 1_000);
-          await tx.billingMigrationPauseApplication.create({
-            data: {
-              id: randomUUID(), billingMigrationAccessId: migration.id,
-              billingOperationalPauseId: pause.id,
-              extensionSeconds: migrationExtensionSeconds,
-              extensionMilliseconds: BigInt(migrationExtensionMilliseconds),
-              appliedAt: now,
-            },
-          });
-          await tx.billingMigrationAccess.update({
-            where: { id: migration.id },
-            data: { deadline: new Date(migration.deadline.getTime() + migrationExtensionMilliseconds) },
-          });
-        }
-        await tx.billingOperationalPause.update({
-          where: { id: pause.id }, data: { endedAt: now, endedByAdminId: input.actor.userId },
-        });
-        await tx.billingAuditLog.create({
-          data: {
-            action: 'BILLING_MIGRATION_PAUSE_CLOSED', actorType: 'USER',
-            actorUserId: input.actor.userId, actorUserIdSnapshot: input.actor.userId,
-            targetType: 'BILLING_OPERATIONAL_PAUSE', targetId: pause.id,
-            requestId: input.actor.requestId, reason: input.control.reason,
-            metadataRedacted: { environment, extensionMilliseconds, migrationsExtended: migrations.length },
-          },
-        });
-      }
-    }
     const auditMetadata: ControlMetadata = {
       environment,
       previousMode: control.mode,
@@ -276,7 +208,6 @@ export async function setAdminBillingOperationalControl(input: {
       version: resultingVersion,
     };
       }, { isolationLevel: 'Serializable', maxWait: 5_000, timeout: 30_000 });
-      if (result.mode === 'ENABLED') signalBackgroundJob('billing-migration-expiry');
       return result;
     } catch (error) {
       if ((error as { code?: unknown })?.code === 'P2034' && attempt < 2) continue;

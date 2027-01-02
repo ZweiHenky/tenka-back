@@ -30,14 +30,12 @@ export async function rotateCleanDevelopmentBillingAccount(
       where: { id: billingAccountId },
       select: {
         userId: true,
-        migrationAccess: { select: { id: true } },
         user: { select: { rol: true, ligas: { select: { id: true } } } },
       },
     });
     if (!account?.userId || !account.user) throw new Error('The billing account changed concurrently');
     if (account.user.rol !== 'LIGA') throw new Error('The billing account owner must have role LIGA');
     if (account.user.ligas.length > 0) throw new Error('The billing account owner already has functional league data');
-    if (account.migrationAccess) throw new Error('The billing account already has migration history');
 
     const userId = account.userId;
     await detachBillingAccount(tx, userId, 'DEVELOPMENT_FIXTURE_ROTATION');

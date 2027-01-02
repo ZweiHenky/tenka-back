@@ -30,7 +30,4 @@ export interface DivisionEntity {
   canchaHorarios?: Array<{ canchaId: string; diasPartido: string; horarioPartido: string }>;
   managementAccess?: 'FULL' | 'LIMITED_SETUP' | 'READ_ONLY' | 'BLOCKED';
   managementReason?: string;
-  migrationOverlayActive?: boolean;
-  migrationDeadline?: Date;
-  migrationPaused?: boolean;
 }

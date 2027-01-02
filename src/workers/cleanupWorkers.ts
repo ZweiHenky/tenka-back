@@ -8,7 +8,6 @@ import { processPeriodicReconciliations } from '../modules/billing/periodicRecon
 import { processCheckoutAttempts } from '../modules/billing/checkoutAttemptWorker';
 import { processScheduledChangeFollowups } from '../modules/billing/scheduledChangeWorker';
 import { processBillingGraceExpirations } from '../modules/billing/billingGraceExpiryWorker';
-import { processBillingMigrationExpirations } from '../modules/billing/billingMigrationExpiryWorker';
 import { createDueProcessor, type BatchResult } from './dueProcessor';
 import { registerJobSignal, type BackgroundJob } from './jobSignals';
 
@@ -26,7 +25,6 @@ export function backgroundJobDefinitions(): JobDefinition[] {
     { name: 'notification-outbox', run: () => notificationService.processOutboxJobs() },
     { name: 'notification-retention', run: pruneNotificationHistory, maxMaintenanceBatches: 10 },
     { name: 'billing-grace-expiry', run: () => processBillingGraceExpirations() },
-    { name: 'billing-migration-expiry', run: () => processBillingMigrationExpirations() },
   ];
   if (env.BILLING_REVENUECAT_ENABLED) {
     jobs.push(

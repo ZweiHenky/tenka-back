@@ -25,7 +25,7 @@ async function audit() {
             AND a.attname IN ('createdAt','updatedAt','verifiedAt','observedAt','receivedAt','appliedAt','requestedAt')) AS dates,
           ARRAY(SELECT a.attname::text FROM pg_attribute a JOIN pg_type t ON t.oid=a.atttypid
             WHERE a.attrelid=c.oid AND NOT a.attisdropped AND t.typtype='e'
-            AND a.attname IN ('environment','storeEnvironment','store','status','providerStatus','mode','state')) AS dimensions,
+            AND a.attname IN ('environment','storeEnvironment','store','status','providerStatus','mode','state','source')) AS dimensions,
           pg_total_relation_size(c.oid)::text AS bytes,
           ARRAY(SELECT conname::text FROM pg_constraint WHERE conrelid=c.oid) AS constraints,
           ARRAY(SELECT DISTINCT conrelid::regclass::text FROM pg_constraint WHERE confrelid=c.oid) AS dependents,

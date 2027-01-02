@@ -13,10 +13,6 @@ const mocks = vi.hoisted(() => ({
   replayWebhookEvent: vi.fn(),
   operationalControl: vi.fn(),
   updateOperationalControl: vi.fn(),
-  migrationSummary: vi.fn(),
-  listMigrations: vi.fn(),
-  migration: vi.fn(),
-  selectMigrationDivision: vi.fn(),
   purchaseSelection: vi.fn(),
   updatePurchaseSelection: vi.fn(),
   activeCheckout: vi.fn(),
@@ -51,10 +47,6 @@ vi.mock('./controller', () => ({
     replayWebhookEvent: mocks.replayWebhookEvent,
     operationalControl: mocks.operationalControl,
     updateOperationalControl: mocks.updateOperationalControl,
-    migrationSummary: mocks.migrationSummary,
-    listMigrations: mocks.listMigrations,
-    migration: mocks.migration,
-    selectMigrationDivision: mocks.selectMigrationDivision,
     purchaseSelection: mocks.purchaseSelection,
     updatePurchaseSelection: mocks.updatePurchaseSelection,
     activeCheckout: mocks.activeCheckout,
@@ -181,26 +173,14 @@ describe('billing routes', () => {
       mocks.destructiveOperationLimiter,
       mocks.replayWebhookEvent,
     ]);
+    expect(migrationSummaryLayer).toBeUndefined();
+    expect(migrationsLayer).toBeUndefined();
+    expect(migrationLayer).toBeUndefined();
+    expect(migrationSelectionLayer).toBeUndefined();
     expect(activateMigrationLayer).toBeUndefined();
     expect(createMigrationReviewLayer).toBeUndefined();
     expect(migrationReviewLayer).toBeUndefined();
     expect(approveMigrationReviewLayer).toBeUndefined();
-    expect(migrationSummaryLayer.route.stack.map((entry: any) => entry.handle)).toEqual([
-      mocks.requireAdminRole,
-      mocks.migrationSummary,
-    ]);
-    expect(migrationsLayer.route.stack.map((entry: any) => entry.handle)).toEqual([
-      mocks.requireAdminRole,
-      mocks.listMigrations,
-    ]);
-    expect(migrationLayer.route.stack.map((entry: any) => entry.handle)).toEqual([
-      mocks.requireAdminRole,
-      mocks.migration,
-    ]);
-    expect(migrationSelectionLayer.route.stack.map((entry: any) => entry.handle)).toEqual([
-      mocks.requireLeagueRole,
-      mocks.selectMigrationDivision,
-    ]);
     expect(purchaseSelectionLayer.route.stack.map((entry: any) => entry.handle)).toEqual([
       mocks.requireLeagueRole,
       mocks.purchaseSelection,

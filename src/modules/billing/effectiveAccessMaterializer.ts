@@ -5,7 +5,6 @@ import { env } from '../../config/env';
 import type { BillingInterval, Prisma, PrismaClient } from '../../generated/prisma/client';
 import { AppError } from '../../utils/errors';
 import { signalBackgroundJob } from '../../workers/jobSignals';
-import { markMigrationPurchasedInTransaction } from './migrationLifecycleService';
 import { billingEvidenceHash } from './providerEvidence';
 import { ownershipConflict, persistNormalizedGoogleLedgerInTransaction } from './providerLedger';
 import type { NormalizedGoogleCustomer } from './providerNormalizer';
@@ -261,23 +260,12 @@ async function applyInitialPurchaseSelection(
     return { assignmentCount, usedSelection: true };
   }
 
-  const migration = await tx.billingMigrationAccess.findUnique({
-    where: { billingAccountId: input.billingAccountId },
-    select: {
-      divisions: {
-        where: { divisionId: { not: null } },
-        orderBy: [{ divisionCreatedAtSnapshot: 'asc' }, { divisionIdSnapshot: 'asc' }],
-        select: { divisionId: true },
-      },
-    },
-  });
   const owned = await tx.division.findMany({
     where: { liga: { userId: input.ownerUserId } },
     orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
     select: { id: true },
   });
-  const candidates = [...(migration?.divisions.map(({ divisionId }) => divisionId).filter(Boolean) ?? []), ...owned.map(({ id }) => id)];
-  for (const divisionId of new Set(candidates as string[])) {
+  for (const { id: divisionId } of owned) {
     if (usedDivisions.has(divisionId)) continue;
     const slotNumber = Array.from({ length: input.capacity }, (_, index) => index + 1)
       .find((slot) => !usedSlots.has(slot));
@@ -1040,7 +1028,6 @@ export async function materializeStoreEffectiveAccessInTransaction(
     });
     return 'BLOCKED';
   }
-  await markMigrationPurchasedInTransaction(tx, billingAccountId);
   if (currentPeriod && activeFreeGrant?.divisionId) {
     if (currentPeriod.assignments.some(({ slotNumber }) => slotNumber === 1)) {
       throw new AppError(

@@ -100,9 +100,6 @@ export async function observeResourceAccessShadowInTransaction(
       paidCapacity: decision.paidCapacity,
       assignedCount: decision.assignedCount,
       wouldAllow: wouldAllowManagementCapability(decision, input.capability),
-      migrationPrepared: decision.migrationPrepared,
-      migrationResourceCaptured: decision.migrationResourceCaptured,
-      migrationCapturedCount: decision.migrationCapturedCount,
     };
     if (decision.access === 'BLOCKED') logger.warn(fields, 'Resource access shadow blocked');
     else logger.info(fields, 'Resource access shadow evaluated');

@@ -4,7 +4,7 @@ import { acquireBillingAccountLock, ensureInitialFreeManagementGrant } from './s
 
 export type PostExpirationFreeGrantRepairResult =
   | { status: 'REPAIRED' }
-  | { status: 'UNCHANGED'; reason: 'ACCOUNT_INELIGIBLE' | 'GRANT_EXISTS' | 'DIVISION_COUNT' | 'NO_STORE_HISTORY' | 'MIGRATION_ACTIVE' };
+  | { status: 'UNCHANGED'; reason: 'ACCOUNT_INELIGIBLE' | 'GRANT_EXISTS' | 'DIVISION_COUNT' | 'NO_STORE_HISTORY' };
 
 async function repairInTransaction(
   tx: Prisma.TransactionClient,
@@ -25,7 +25,6 @@ async function repairInTransaction(
       },
       freeGrants: { take: 1, select: { id: true } },
       billingPeriods: { where: { source: 'STORE' }, take: 1, select: { id: true } },
-      migrationAccess: { select: { status: true } },
     },
   });
   if (!account?.userId || !account.user || account.user.rol !== 'LIGA') {
@@ -35,10 +34,6 @@ async function repairInTransaction(
   const divisions = account.user.ligas.flatMap(({ divisiones }) => divisiones);
   if (divisions.length !== 1) return { status: 'UNCHANGED', reason: 'DIVISION_COUNT' };
   if (account.billingPeriods.length === 0) return { status: 'UNCHANGED', reason: 'NO_STORE_HISTORY' };
-  if (account.migrationAccess
-    && ['SELECTION_REQUIRED', 'SELECTED', 'PURCHASED'].includes(account.migrationAccess.status)) {
-    return { status: 'UNCHANGED', reason: 'MIGRATION_ACTIVE' };
-  }
 
   const source = await ensureInitialFreeManagementGrant(tx, account.userId, divisions[0].id);
   if (source !== 'PAID_EXPIRATION') return { status: 'UNCHANGED', reason: 'ACCOUNT_INELIGIBLE' };

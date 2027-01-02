@@ -35,7 +35,6 @@ const mocks = vi.hoisted(() => ({
   divisionCanchaHorarioDeleteMany: vi.fn(),
   acquireAccountQuotaLock: vi.fn(),
   assertAccountQuotaDelta: vi.fn(),
-  assertMigrationAllowsResourceCreation: vi.fn(),
   closeFreeManagementGrantForDeletedResource: vi.fn(),
   resourceAccessObserveInTransaction: vi.fn(),
   adFreeCoverage: vi.fn(),
@@ -111,7 +110,6 @@ vi.mock('../../utils/accountQuota', () => ({
 }));
 
 vi.mock('../billing/service', () => ({
-  assertMigrationAllowsResourceCreation: mocks.assertMigrationAllowsResourceCreation,
   closeFreeManagementGrantForDeletedResource: mocks.closeFreeManagementGrantForDeletedResource,
 }));
 

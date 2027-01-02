@@ -16,7 +16,6 @@ import type { Pagination } from '../../utils/pagination';
 import { signalBackgroundJob } from '../../workers/jobSignals';
 import { acquireAccountQuotaLock, assertAccountQuotaDelta, isActiveDivisionCode } from '../../utils/accountQuota';
 import {
-  assertMigrationAllowsResourceCreation,
   closeFreeManagementGrantForDeletedResource,
 } from '../billing/service';
 import { observeResourceAccessShadowInTransaction } from '../billing/resourceAccessShadow';
@@ -184,7 +183,6 @@ export const divisionService = {
       try {
         return await prisma.$transaction(async (tx) => {
           await acquireAccountQuotaLock(tx, league.userId);
-          await assertMigrationAllowsResourceCreation(tx, league.userId);
           const lockedLeague = await tx.liga.findFirst({
             where: isAdmin(actor) ? { id: data.ligaId, userId: league.userId } : { id: data.ligaId, userId: actor.id },
             select: { id: true, userId: true },

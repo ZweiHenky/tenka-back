@@ -23,7 +23,6 @@ export interface FreeFoundationAuditResult {
   zeroDivisionWithActiveGrant: number;
   canonicalIdentityIssues: number;
   detachedOwnerConflicts: number;
-  migrationStateConflicts: number;
 }
 
 export type FreeFoundationIssueCode =
@@ -32,7 +31,6 @@ export type FreeFoundationIssueCode =
   | 'DETACHED_ACCOUNT_CONFLICT'
   | 'MULTIPLE_DIVISIONS'
   | 'CANONICAL_IDENTITY_INVALID'
-  | 'MIGRATION_STATE_CONFLICT'
   | 'FREE_GRANT_CONFLICT'
   | 'CONCURRENT_CHANGE';
 
@@ -95,7 +93,6 @@ export async function auditFreeFoundation(
           },
           freeGrants: { select: { divisionId: true, endedAt: true } },
           billingPeriods: { where: { source: 'STORE' }, take: 1, select: { id: true } },
-          migrationAccess: { select: { id: true } },
         },
       },
     },
@@ -118,7 +115,6 @@ export async function auditFreeFoundation(
     zeroDivisionWithActiveGrant: 0,
     canonicalIdentityIssues: 0,
     detachedOwnerConflicts: 0,
-    migrationStateConflicts: 0,
   };
 
   for (const user of users) {
@@ -134,7 +130,6 @@ export async function auditFreeFoundation(
     }
     result.attachedAccounts += 1;
     if (!canonicalIdentityValid(account)) result.canonicalIdentityIssues += 1;
-    if (account.migrationAccess && divisionIds.length <= 1) result.migrationStateConflicts += 1;
     const activeGrants = account.freeGrants.filter(({ endedAt }) => endedAt === null);
     if (account.billingPeriods.length > 0 && activeGrants.length > 0) result.storeWithActiveFreeGrant += 1;
     if (divisionIds.length === 0 && activeGrants.length > 0) result.zeroDivisionWithActiveGrant += 1;
@@ -173,7 +168,6 @@ export async function reconcileFreeFoundationUserInTransaction(
           },
           freeGrants: { where: { endedAt: null }, select: { divisionId: true } },
           billingPeriods: { where: { source: 'STORE' }, take: 1, select: { id: true } },
-          migrationAccess: { select: { id: true } },
         },
       },
     },
@@ -202,14 +196,12 @@ export async function reconcileFreeFoundationUserInTransaction(
       }],
       freeGrants: [],
       billingPeriods: [],
-      migrationAccess: null,
     };
   } else {
     await acquireBillingAccountLock(tx, account.id);
   }
 
   if (!canonicalIdentityValid(account)) throw new FoundationBlockedError('CANONICAL_IDENTITY_INVALID');
-  if (account.migrationAccess) throw new FoundationBlockedError('MIGRATION_STATE_CONFLICT');
   if (account.billingPeriods.length > 0 && account.freeGrants.length > 0) {
     throw new FoundationBlockedError('FREE_GRANT_CONFLICT');
   }

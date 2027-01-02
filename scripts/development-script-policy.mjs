@@ -123,8 +123,7 @@ export function resolveDevelopmentScriptOptions(name, options) {
     return { dryRun: options.includes('--dry-run'), childArgs: required }
   }
   if (name === 'reconcile-revenuecat-sandbox') return reconciliationOptions(options)
-  if (name === 'audit-billing-migration-candidates' || name === 'validate-billing-migration'
-    || name === 'audit-billing-free-foundation') {
+  if (name === 'audit-billing-free-foundation') {
     return readOnlyOptions(name, options)
   }
   if (name === 'audit-billing-operational-control') return readOnlyOptions(name, options)

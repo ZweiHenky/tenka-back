@@ -27,7 +27,6 @@ const mocks = vi.hoisted(() => ({
   estadoLigaFindUnique: vi.fn(),
   acquireAccountQuotaLock: vi.fn(),
   assertAccountQuotaDelta: vi.fn(),
-  assertMigrationAllowsResourceCreation: vi.fn(),
   ensureInitialFreeManagementGrant: vi.fn(),
   closeFreeManagementGrantForDeletedResource: vi.fn(),
   resolveAccountAccessPolicy: vi.fn(),
@@ -66,7 +65,6 @@ vi.mock('../../utils/accountQuota', () => ({
 }));
 
 vi.mock('../billing/service', () => ({
-  assertMigrationAllowsResourceCreation: mocks.assertMigrationAllowsResourceCreation,
   ensureInitialFreeManagementGrant: mocks.ensureInitialFreeManagementGrant,
   closeFreeManagementGrantForDeletedResource: mocks.closeFreeManagementGrantForDeletedResource,
   resolveAccountAccessPolicy: mocks.resolveAccountAccessPolicy,

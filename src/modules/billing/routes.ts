@@ -15,9 +15,6 @@ router.put(
   destructiveOperationLimiter,
   billingController.updateOperationalControl,
 );
-router.get('/admin/migrations/summary', requireRole('ADMINISTRADOR'), billingController.migrationSummary);
-router.get('/admin/migrations', requireRole('ADMINISTRADOR'), billingController.listMigrations);
-router.get('/admin/migrations/:billingAccountId', requireRole('ADMINISTRADOR'), billingController.migration);
 router.get('/admin/webhook-events', requireRole('ADMINISTRADOR'), billingController.listWebhookEvents);
 router.get('/admin/webhook-events/:eventId', requireRole('ADMINISTRADOR'), billingController.webhookEvent);
 router.post(
@@ -30,7 +27,6 @@ router.get('/state', billingController.state);
 router.post('/bootstrap', requireRole('LIGA'), billingController.bootstrap);
 router.get('/catalog', requireRole('LIGA'), billingController.catalog);
 router.get('/purchase-selection', requireRole('LIGA'), billingController.purchaseSelection);
-router.put('/migration-selection', requireRole('LIGA'), billingController.selectMigrationDivision);
 router.put('/purchase-selection', requireRole('LIGA'), billingController.updatePurchaseSelection);
 router.get('/checkout-attempts/active', requireRole('LIGA'), billingController.activeCheckout);
 router.post('/checkout-attempts', requireRole('LIGA'), billingSyncLimiter, billingController.startCheckout);

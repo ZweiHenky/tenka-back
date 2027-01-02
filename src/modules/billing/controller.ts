@@ -54,70 +54,12 @@ import {
   confirmBillingChangeFinalStep,
   previewBillingChange,
 } from './changePreviewService';
-import {
-  billingMigrationSelectionBodySchema,
-} from './migrationLifecycleValidator';
-import { selectMigrationFreeDivision } from './migrationLifecycleService';
-import {
-  billingMigrationAdminListQuerySchema,
-  billingMigrationAdminParamsSchema,
-  billingMigrationAdminSummaryQuerySchema,
-} from './adminMigrationValidator';
-import {
-  getAdminBillingMigration,
-  getAdminBillingMigrationSummary,
-  listAdminBillingMigrations,
-} from './adminMigrationService';
 function validated<T>(result: { success: true; data: T } | { success: false; error: ZodError }): T {
   if (!result.success) throw new ValidationError(firstIssueMessage(result.error));
   return result.data;
 }
 
 export const billingController = {
-  async migrationSummary(req: Request, res: Response, next: NextFunction) {
-    try {
-      validated(billingMigrationAdminSummaryQuerySchema.safeParse(req.query));
-      ok(res, await getAdminBillingMigrationSummary({
-        userId: req.user!.id, requestId: req.requestId,
-      }));
-    } catch (error) {
-      next(error);
-    }
-  },
-
-  async listMigrations(req: Request, res: Response, next: NextFunction) {
-    try {
-      const query = validated(billingMigrationAdminListQuerySchema.safeParse(req.query));
-      ok(res, await listAdminBillingMigrations(query, {
-        userId: req.user!.id, requestId: req.requestId,
-      }));
-    } catch (error) {
-      next(error);
-    }
-  },
-
-  async migration(req: Request, res: Response, next: NextFunction) {
-    try {
-      const { billingAccountId } = validated(billingMigrationAdminParamsSchema.safeParse(req.params));
-      ok(res, await getAdminBillingMigration(billingAccountId, {
-        userId: req.user!.id, requestId: req.requestId,
-      }));
-    } catch (error) {
-      next(error);
-    }
-  },
-
-  async selectMigrationDivision(req: Request, res: Response, next: NextFunction) {
-    try {
-      const { divisionId } = validated(billingMigrationSelectionBodySchema.safeParse(req.body));
-      ok(res, await selectMigrationFreeDivision({
-        userId: req.user!.id, divisionIdSnapshot: divisionId, requestId: req.requestId,
-      }));
-    } catch (error) {
-      next(error);
-    }
-  },
-
   async operationalControl(req: Request, res: Response, next: NextFunction) {
     try {
       ok(res, await getAdminBillingOperationalControl({

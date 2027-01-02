@@ -68,7 +68,6 @@ describe('billing operational control service', () => {
         }),
         updateMany,
       },
-      billingOperationalPause: { findFirst: vi.fn().mockResolvedValue(null) },
       billingAuditLog: { findFirst: vi.fn().mockResolvedValue(null), create: createAudit },
     };
     const client = { $transaction: vi.fn((callback) => callback(tx)) } as never;

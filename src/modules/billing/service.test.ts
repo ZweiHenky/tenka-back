@@ -273,29 +273,6 @@ describe('billing free foundation', () => {
       ownedLeagueLimit: leagueLimit,
     });
   });
-
-  it('does not revive an expired migration when a pause starts after its deadline', async () => {
-    env.BILLING_RESOURCE_ACCESS_ENFORCEMENT_ENABLED = true;
-    const now = new Date('2026-09-30T12:00:00Z');
-    const client = {
-      user: { findUnique: vi.fn().mockResolvedValue({ rol: 'LIGA' }) },
-      billingAccount: { findUnique: vi.fn().mockResolvedValue({
-        id: 'billing-1', freeGrants: [],
-        migrationAccess: {
-          status: 'SELECTION_REQUIRED', deadline: new Date('2026-09-30T10:00:00Z'),
-          preparedDivisionCount: 2, selectedFreeDivisionIdSnapshot: null, divisions: [],
-        },
-      }) },
-      $queryRaw: vi.fn().mockResolvedValue([{ now }]),
-      billingOperationalPause: {
-        findFirst: vi.fn().mockResolvedValue({ startedAt: new Date('2026-09-30T11:00:00Z') }),
-      },
-    } as any;
-
-    const policy = await resolveAccountAccessPolicy('user-1', client);
-    expect(policy).toMatchObject({ effectiveAccess: 'FREE' });
-    expect(policy).not.toHaveProperty('migrationOverlayActive');
-  });
 });
 
 describe('billing state store management', () => {

@@ -255,15 +255,6 @@ enum BillingLocalGraceReason {
   BILLING_FAILURE
 }
 
-enum BillingMigrationAccessStatus {
-  PREPARED
-  SELECTION_REQUIRED
-  SELECTED
-  PURCHASED
-  APPLIED
-  REPLACED
-}
-
 enum BillingPurchaseSelectionStatus {
   DRAFT
   LOCKED
@@ -420,7 +411,6 @@ model BillingAccount {
   providerPeriods BillingProviderPeriod[]
   billingPeriods BillingPeriod[]
   periodicReconciliation BillingRevenueCatReconciliation?
-  migrationAccess BillingMigrationAccess?
   purchaseSelections BillingPurchaseSelection[]
   checkoutAttempts BillingCheckoutAttempt[]
   billingVerifications BillingVerification[]
@@ -491,84 +481,9 @@ model BillingOperationalControl {
   createdAt        DateTime               @default(now())
   updatedAt        DateTime               @updatedAt
 
-  pauses BillingOperationalPause[]
 
   @@unique([environment, version], map: "billing_operational_controls_environment_version_key")
   @@map("billing_operational_controls")
-}
-
-model BillingMigrationAccess {
-  id                             String                       @id
-  billingAccountId               String                       @unique
-  status                         BillingMigrationAccessStatus @default(PREPARED)
-  preparedAt                     DateTime                     @db.Timestamptz(3)
-  preparedDivisionCount          Int
-  selectedFreeDivisionIdSnapshot String?
-  startedAt                      DateTime?                    @db.Timestamptz(3)
-  deadline                       DateTime?                    @db.Timestamptz(3)
-  activatedAt                    DateTime?                    @db.Timestamptz(3)
-  appliedAt                      DateTime?                    @db.Timestamptz(3)
-  createdAt                      DateTime                     @default(now())
-  updatedAt                      DateTime                     @updatedAt
-
-  billingAccount BillingAccount             @relation(fields: [billingAccountId], references: [id], onDelete: Restrict, map: "billing_migration_accesses_account_fkey")
-  divisions      BillingMigrationDivision[]
-  pauseApplications BillingMigrationPauseApplication[]
-  sourceFreeGrant FreeManagementGrant?
-
-  @@index([status, preparedAt(sort: Desc), id(sort: Desc)], map: "billing_migration_accesses_status_prepared_id_idx")
-  @@map("billing_migration_accesses")
-}
-
-model BillingOperationalPause {
-  id               String             @id
-  environment      BillingEnvironment
-  startedAt        DateTime           @db.Timestamptz(3)
-  endedAt          DateTime?          @db.Timestamptz(3)
-  startedByAdminId String
-  endedByAdminId   String?
-  reason           String
-  createdAt        DateTime           @default(now())
-
-  control      BillingOperationalControl          @relation(fields: [environment], references: [environment], onDelete: Restrict, map: "billing_operational_pauses_control_fkey")
-  applications BillingMigrationPauseApplication[]
-
-  @@index([environment, startedAt], map: "billing_operational_pauses_environment_started_idx")
-  @@map("billing_operational_pauses")
-}
-
-model BillingMigrationPauseApplication {
-  id                        String   @id
-  billingMigrationAccessId  String
-  billingOperationalPauseId String
-  extensionSeconds          Int
-  extensionMilliseconds     BigInt?
-  appliedAt                 DateTime @db.Timestamptz(3)
-  createdAt                 DateTime @default(now())
-
-  migrationAccess BillingMigrationAccess @relation(fields: [billingMigrationAccessId], references: [id], onDelete: Restrict, map: "billing_migration_pause_applications_access_fkey")
-  operationalPause BillingOperationalPause @relation(fields: [billingOperationalPauseId], references: [id], onDelete: Restrict, map: "billing_migration_pause_applications_pause_fkey")
-
-  @@unique([billingMigrationAccessId, billingOperationalPauseId], map: "billing_migration_pause_applications_access_pause_key")
-  @@map("billing_migration_pause_applications")
-}
-
-model BillingMigrationDivision {
-  id                        String   @id
-  migrationAccessId         String
-  divisionId                String?
-  divisionIdSnapshot        String
-  divisionCreatedAtSnapshot DateTime
-  leagueIdSnapshot          String
-  createdAt                 DateTime @default(now())
-
-  migrationAccess BillingMigrationAccess @relation(fields: [migrationAccessId], references: [id], onDelete: Restrict, map: "billing_migration_divisions_access_fkey")
-  division        Division?              @relation(fields: [divisionId], references: [id], onDelete: SetNull, map: "billing_migration_divisions_division_fkey")
-
-  @@unique([migrationAccessId, divisionIdSnapshot], map: "billing_migration_divisions_access_snapshot_key")
-  @@index([divisionId], map: "billing_migration_divisions_division_idx")
-  @@index([migrationAccessId, divisionCreatedAtSnapshot, divisionIdSnapshot], map: "billing_migration_divisions_fallback_idx")
-  @@map("billing_migration_divisions")
 }
 
 model BillingPurchaseSelection {
@@ -719,7 +634,6 @@ model FreeManagementGrant {
   convertedToBillingPeriodId    String?
   convertedToAssignmentId       String?
   sourceLocalGraceId            String?                      @unique(map: "free_management_grants_source_local_grace_key")
-  sourceBillingMigrationAccessId String?                     @unique(map: "free_management_grants_source_migration_key")
   createdAt                     DateTime                     @default(now())
 
   user           User?           @relation(fields: [userId], references: [id], onDelete: SetNull)
@@ -729,7 +643,6 @@ model FreeManagementGrant {
   convertedToBillingPeriod BillingPeriod? @relation(fields: [convertedToBillingPeriodId], references: [id], onDelete: Restrict, map: "free_grants_converted_period_fkey")
   convertedToAssignment DivisionCapacityAssignment? @relation(fields: [convertedToAssignmentId], references: [id], onDelete: Restrict, map: "free_grants_converted_assignment_fkey")
   sourceLocalGrace BillingLocalGrace? @relation(fields: [sourceLocalGraceId], references: [id], onDelete: Restrict, map: "free_management_grants_source_local_grace_fkey")
-  sourceBillingMigrationAccess BillingMigrationAccess? @relation(fields: [sourceBillingMigrationAccessId], references: [id], onDelete: Restrict, map: "free_management_grants_source_migration_fkey")
 
   @@index([userId, endedAt])
   @@index([billingAccountId, endedAt])
@@ -1430,7 +1343,6 @@ model Division {
   campeones                 DivisionCampeon[]
   freeManagementGrants      FreeManagementGrant[]
   capacityAssignments       DivisionCapacityAssignment[]
-  billingMigrationDivisions BillingMigrationDivision[]
 
   @@index([ligaId, createdAt])
   @@map("divisiones")

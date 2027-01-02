@@ -107,9 +107,6 @@ export interface LigaEntity {
   managementAccess?: 'FULL' | 'LIMITED_SETUP' | 'READ_ONLY' | 'BLOCKED';
   adCoverage?: { adsSuppressed: boolean; validUntil: Date | null };
   managementReason?: string;
-  migrationOverlayActive?: boolean;
-  migrationDeadline?: Date;
-  migrationPaused?: boolean;
 }
 
 export interface UserLeagueListDto {

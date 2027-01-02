@@ -13,19 +13,12 @@ function txFixture(input: {
   localGrace?: boolean;
   paidAssignmentIds?: Array<string | null>;
   ownerRole?: 'LIGA' | 'CAPITAN';
-  migrationDivisionIds?: Array<string | null>;
-  migrationActive?: boolean;
 }) {
   const divisionIds = input.divisionIds ?? ['division-1'];
   const account = {
     id: 'billing-1',
     userId: 'owner-1',
     freeGrants: input.freeDivisionId ? [{ divisionId: input.freeDivisionId }] : [],
-    migrationAccess: input.migrationDivisionIds ? {
-      status: input.migrationActive ? 'PURCHASED' : 'PREPARED',
-      deadline: input.migrationActive ? new Date('2026-10-24T12:00:00Z') : null,
-      divisions: input.migrationDivisionIds.map((divisionId) => ({ divisionId })),
-    } : null,
   };
   return {
     division: {
@@ -80,7 +73,6 @@ function txFixture(input: {
         })),
       },
     }] : []) },
-    billingOperationalPause: { findFirst: vi.fn().mockResolvedValue(null) },
   } as never;
 }
 
@@ -107,22 +99,6 @@ describe('resource access shadow', () => {
       txFixture({ paid: true, paidAssignmentIds: [null] }),
       { divisionId: 'division-1', actor: { id: 'owner-1', rol: 'LIGA' } },
     )).resolves.toMatchObject({ access: 'READ_ONLY', reason: 'UNASSIGNED', basis: 'PAID' });
-  });
-
-  it('keeps paid assignments canonical and overlays only captured unassigned divisions', async () => {
-    const fixture = {
-      divisionIds: ['division-1', 'division-2'], paid: true,
-      paidAssignmentIds: ['division-1'], migrationDivisionIds: ['division-1', 'division-2'],
-      migrationActive: true,
-    };
-    await expect(resolveDivisionAccessShadowInTransaction(
-      txFixture(fixture),
-      { divisionId: 'division-1', actor: { id: 'owner-1', rol: 'LIGA' } },
-    )).resolves.toMatchObject({ access: 'FULL', reason: 'PAID_ASSIGNED', basis: 'PAID' });
-    await expect(resolveDivisionAccessShadowInTransaction(
-      txFixture(fixture),
-      { divisionId: 'division-2', actor: { id: 'owner-1', rol: 'LIGA' } },
-    )).resolves.toMatchObject({ access: 'FULL', reason: 'MIGRATION', basis: 'MIGRATION' });
   });
 
   it('blocks contradictory free and paid evidence', async () => {
@@ -189,19 +165,5 @@ describe('resource access shadow', () => {
         affectedDivisionIds: ['unknown-division'],
       },
     )).resolves.toMatchObject({ access: 'BLOCKED', reason: 'INVALID_BILLING_EVIDENCE' });
-  });
-
-  it('observes PREPARED membership without changing the legacy shadow decision', async () => {
-    await expect(resolveDivisionAccessShadowInTransaction(
-      txFixture({ divisionIds: ['division-1', 'division-2'], migrationDivisionIds: ['division-1', 'division-2'] }),
-      { divisionId: 'division-1', actor: { id: 'owner-1', rol: 'LIGA' } },
-    )).resolves.toMatchObject({
-      access: 'READ_ONLY',
-      reason: 'EXPIRED',
-      basis: 'FREE',
-      migrationPrepared: true,
-      migrationResourceCaptured: true,
-      migrationCapturedCount: 2,
-    });
   });
 });

@@ -8,8 +8,6 @@ import { billingEnvironmentForApp, getActiveBillingCatalog } from './catalog';
 import { resolvePaidAccessShadowInTransaction } from './paidAccessShadow';
 import { resolveSubscriptionManagement } from './storeManagement';
 import { resolveBillingChangeOperationState } from './changeOperationState';
-import { permitsPurchasedMigrationFallback } from './migrationFallbackPolicy';
-import { CAPACITY_BILLING_ENABLED } from '../../utils/managementLimits';
 import { resolveLeaguePlan, type LeaguePlanClient } from './leaguePlan';
 
 type BillingClient = Pick<Prisma.TransactionClient, 'user' | 'billingAccount'>;
@@ -162,30 +160,6 @@ export async function closeFreeManagementGrantForDeletedResource(
   });
 }
 
-export async function assertMigrationAllowsResourceCreation(
-  tx: Prisma.TransactionClient,
-  userId: string,
-): Promise<void> {
-  if (!CAPACITY_BILLING_ENABLED) return;
-  const account = await tx.billingAccount.findUnique({
-    where: { userId },
-    select: { migrationAccess: { select: { status: true } } },
-  });
-  if (account?.migrationAccess
-    && ['SELECTION_REQUIRED', 'SELECTED', 'PURCHASED'].includes(account.migrationAccess.status)) {
-    // The migration overlay preserves legacy resources, but must not prevent a
-    // verified subscriber from using purchased capacity. Callers retain the
-    // account lock and enforce resource quotas/slot assignment in this transaction.
-    const policy = await resolveAccountAccessPolicy(userId, tx);
-    if (policy.effectiveAccess === 'PAID') return;
-    throw new AppError(
-      403,
-      'No se pueden crear ligas o divisiones durante la transición de billing',
-      'BILLING_MIGRATION_CREATION_BLOCKED',
-    );
-  }
-}
-
 // Historical capacity projection used for billing evidence and reconciliation UI.
 // Administrative quotas and permissions use managementLimits/accountQuota instead.
 export async function resolveAccountAccessPolicy(
@@ -246,17 +220,6 @@ export async function resolveAccountAccessPolicy(
           grantedAt: true,
         },
       },
-      migrationAccess: {
-        select: {
-          status: true, deadline: true, activatedAt: true, preparedDivisionCount: true, selectedFreeDivisionIdSnapshot: true,
-          divisions: {
-            select: {
-              divisionIdSnapshot: true,
-              division: { select: { id: true, nombre: true, liga: { select: { nombre: true } } } },
-            },
-          },
-        },
-      },
     },
   });
 
@@ -270,39 +233,6 @@ export async function resolveAccountAccessPolicy(
     );
     if (paid.state === 'BLOCKED') {
       throw new AppError(409, 'La evidencia de billing no permite resolver el acceso', 'BILLING_EVIDENCE_INVALID');
-    }
-    let activeMigration: {
-      deadline: Date;
-      paused: boolean;
-      divisions: Array<{ id: string; name: string; leagueName: string }>;
-      selectedDivisionId: string | null;
-    } | null = null;
-    const migrationStatus = account.migrationAccess?.status;
-    if (migrationStatus && ['SELECTION_REQUIRED', 'SELECTED', 'PURCHASED'].includes(migrationStatus)
-      && account.migrationAccess?.deadline) {
-      const [{ now }] = await (client as unknown as Prisma.TransactionClient)
-        .$queryRaw<Array<{ now: Date }>>`SELECT NOW() AS now`;
-      const pause = await (client as unknown as Prisma.TransactionClient).billingOperationalPause.findFirst({
-        where: { environment: billingEnvironmentForApp(), endedAt: null }, select: { startedAt: true },
-      });
-      const pausedBeforeDeadline = Boolean(pause && pause.startedAt < account.migrationAccess.deadline);
-      if (account.migrationAccess.deadline > now || pausedBeforeDeadline) {
-        const fallback = account.freeGrants[0];
-        const validPurchasedFallback = fallback && permitsPurchasedMigrationFallback({
-          migrationStatus, activatedAt: account.migrationAccess.activatedAt, now, paid, grant: fallback,
-          capturedDivisionIds: new Set(account.migrationAccess.divisions.flatMap(({ division }) => division ? [division.id] : [])),
-        });
-        if (fallback && !validPurchasedFallback) {
-          throw new AppError(409, 'La transición contradice un grant gratuito activo', 'BILLING_EVIDENCE_INVALID');
-        }
-        activeMigration = {
-          deadline: account.migrationAccess.deadline, paused: pausedBeforeDeadline,
-          selectedDivisionId: account.migrationAccess.selectedFreeDivisionIdSnapshot,
-          divisions: account.migrationAccess.divisions.flatMap((snapshot) => snapshot.division
-            ? [{ id: snapshot.divisionIdSnapshot, name: snapshot.division.nombre, leagueName: snapshot.division.liga.nombre }]
-            : []),
-        };
-      }
     }
     if (paid.state === 'PAID' || paid.state === 'LOCAL_GRACE') {
       if (account.freeGrants.length > 0) {
@@ -321,33 +251,6 @@ export async function resolveAccountAccessPolicy(
         canConsumePaidSlot: paid.state === 'PAID' && paid.assignments.length < paid.capacity,
         freeDivisionId: null,
         freeManagementGrant: null,
-        migrationOverlayActive: Boolean(activeMigration),
-        migrationDeadline: activeMigration?.deadline,
-        migrationPaused: activeMigration?.paused,
-        migrationSelectedDivisionId: activeMigration?.selectedDivisionId,
-        migrationDivisions: activeMigration?.divisions,
-      };
-    }
-    if (activeMigration) {
-      return {
-        role: user.rol, accessKind: 'PAID', effectiveAccess: 'MIGRATION',
-        billingAccountId: account.id, effectiveCapacity: account.migrationAccess!.preparedDivisionCount,
-        ownedTeamLimit: 40, ownedLeagueLimit: account.migrationAccess!.preparedDivisionCount,
-        ownedDivisionLimit: account.migrationAccess!.preparedDivisionCount,
-        activeDivisionLimit: account.migrationAccess!.preparedDivisionCount,
-        canConsumePaidSlot: false,
-        freeDivisionId: account.freeGrants[0]?.divisionIdSnapshot ?? null,
-        freeManagementGrant: account.freeGrants[0] ? {
-          divisionId: account.freeGrants[0].divisionIdSnapshot,
-          divisionName: account.freeGrants[0].divisionNameSnapshot,
-          leagueId: account.freeGrants[0].leagueIdSnapshot,
-          leagueName: account.freeGrants[0].leagueNameSnapshot,
-          grantedAt: account.freeGrants[0].grantedAt,
-        } : null,
-        migrationOverlayActive: true, migrationDeadline: activeMigration.deadline,
-        migrationPaused: activeMigration.paused,
-        migrationSelectedDivisionId: activeMigration.selectedDivisionId,
-        migrationDivisions: activeMigration.divisions,
       };
     }
   }
@@ -407,11 +310,6 @@ export async function getBillingState(userId: string, client: BillingClient = pr
     subscriptionManagement,
     nextAction: changeOperationState.nextAction,
     activeChangeOperation: changeOperationState.activeChangeOperation,
-    migrationOverlayActive: policy.migrationOverlayActive,
-    migrationDeadline: policy.migrationDeadline,
-    migrationPaused: policy.migrationPaused,
-    migrationSelectedDivisionId: policy.migrationSelectedDivisionId,
-    migrationDivisions: policy.migrationDivisions,
   };
 }
 

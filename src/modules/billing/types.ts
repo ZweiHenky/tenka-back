@@ -1,7 +1,7 @@
 import type { UserRole } from '../../types/auth';
 
 export type AccountAccessKind = 'ADMIN' | 'ENTERPRISE' | 'PAID' | 'FREE_LIGA' | 'CAPITAN';
-export type EffectiveBillingAccess = 'FREE' | 'PAID' | 'LOCAL_GRACE' | 'MIGRATION' | 'ENTERPRISE' | 'ADMIN';
+export type EffectiveBillingAccess = 'FREE' | 'PAID' | 'LOCAL_GRACE' | 'ENTERPRISE' | 'ADMIN';
 
 export interface FreeManagementGrantSummary {
   divisionId: string;
@@ -24,11 +24,6 @@ export interface AccountAccessPolicy {
   canConsumePaidSlot: boolean;
   freeDivisionId: string | null;
   freeManagementGrant: FreeManagementGrantSummary | null;
-  migrationOverlayActive?: boolean;
-  migrationDeadline?: Date | null;
-  migrationPaused?: boolean;
-  migrationSelectedDivisionId?: string | null;
-  migrationDivisions?: Array<{ id: string; name: string; leagueName: string }>;
 }
 
 export interface StoreSubscriptionManagementDto {
@@ -96,11 +91,6 @@ export interface BillingStateDto {
   subscriptionManagement: StoreSubscriptionManagementDto | null;
   nextAction?: 'PURCHASE_FIRST_STEP' | 'WAIT_FOR_FIRST_VERIFICATION' | 'SCHEDULE_PERIOD_CHANGE' | 'WAIT_FOR_SCHEDULE_VERIFICATION' | 'WAIT_FOR_SCHEDULED_EFFECTIVE' | null;
   activeChangeOperation?: BillingActiveChangeOperationDto | null;
-  migrationOverlayActive?: boolean;
-  migrationDeadline?: Date | null;
-  migrationPaused?: boolean;
-  migrationSelectedDivisionId?: string | null;
-  migrationDivisions?: Array<{ id: string; name: string; leagueName: string }>;
 }
 
 export type BillingStoreName = 'APPLE' | 'GOOGLE';

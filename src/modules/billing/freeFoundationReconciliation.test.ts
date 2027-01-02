@@ -29,7 +29,6 @@ describe('billing free foundation reconciliation', () => {
             }],
             freeGrants: [],
             billingPeriods: [],
-            migrationAccess: null,
           },
         },
       ]) },

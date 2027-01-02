@@ -479,21 +479,12 @@ test('RevenueCat sandbox reconciliation validation never echoes a rejected accou
 })
 
 test('retired capacity cohort commands cannot reach the database', () => {
-  for (const name of ['prepare-billing-migration', 'create-legacy-billing-migration-candidate']) {
+  for (const name of ['audit-billing-migration-candidates', 'validate-billing-migration', 'prepare-billing-migration', 'create-legacy-billing-migration-candidate']) {
     const result = spawnSync(process.execPath, [
       fileURLToPath(new URL('./development-script.mjs', import.meta.url)), name, '--dry-run',
     ], { encoding: 'utf8', env: developmentEnv })
     assert.equal(result.status, 1)
     assert.match(result.stderr, /Unsupported development script/)
-  }
-})
-
-test('billing migration read-only commands reject arguments except one dry-run', () => {
-  for (const name of ['audit-billing-migration-candidates', 'validate-billing-migration']) {
-    assert.deepEqual(resolveDevelopmentScriptOptions(name, []), { dryRun: false, childArgs: [] })
-    assert.deepEqual(resolveDevelopmentScriptOptions(name, ['--dry-run']), { dryRun: true, childArgs: [] })
-    assert.throws(() => resolveDevelopmentScriptOptions(name, ['--unknown']), /unsupported option/)
-    assert.throws(() => resolveDevelopmentScriptOptions(name, ['--dry-run', '--dry-run']), /unsupported option/)
   }
 })
 
